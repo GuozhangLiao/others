@@ -39,6 +39,17 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 
 # =========================
+# 日志（输出到脚本所在目录）
+# =========================
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+LOG_FILE="${LOG_FILE:-${SCRIPT_DIR}/almalinux_init_$(date +%Y%m%d_%H%M%S).log}"
+mkdir -p "$SCRIPT_DIR"
+touch "$LOG_FILE"
+# 同时输出到终端和日志文件（保留交互输入）
+exec > >(tee -a "$LOG_FILE") 2>&1
+echo "[INFO] Log file: $LOG_FILE"
+
+# =========================
 # 配置区（可按需修改）
 # =========================
 
@@ -46,10 +57,12 @@ export PATH
 # 可通过环境变量预填：NEW_HOSTNAME=ca-node-01 ./almalinux_init_script.sh
 NEW_HOSTNAME="${NEW_HOSTNAME:-}"
 
-# 更新源地址（默认使用加州伯克利 UC Berkeley OCF 镜像，替代 AlmaLinux 官方源以提升稳定性）
-# 说明：如果该镜像不可用，可手动改为下方备选 CA 镜像
-CA_MIRROR="${CA_MIRROR:-https://mirrors.ocf.berkeley.edu/almalinux}"
-# 备选加州镜像（Fremont, CA）：https://almalinux.mirror.fcix.net/almalinux
+# 更新源地址（默认使用 MIT 镜像源；如不可用可改为阿里云/其他镜像）
+# 说明：可通过环境变量 CA_MIRROR 预设，或直接修改此处
+CA_MIRROR="${CA_MIRROR:-https://mirrors.mit.edu/almalinux}"
+# 备选镜像（阿里云）：https://mirrors.aliyun.com/almalinux
+# 备选镜像（UC Berkeley OCF, CA）：https://mirrors.ocf.berkeley.edu/almalinux
+# 备选镜像（FCIX, CA）：https://almalinux.mirror.fcix.net/almalinux
 
 # 系统时区（美国加州）
 TIMEZONE="${TIMEZONE:-America/Los_Angeles}"
@@ -334,7 +347,7 @@ title() {
     clear || true
     echo -e "${RED}#===============================================================================#${NC}"
     echo -e "${RED}#          AlmaLinux Init Script (US California)                                #${NC}"
-    echo -e "${RED}#          - Update repos to local CA mirror                                    #${NC}"
+    echo -e "${RED}#          - Update repos to selected mirror                                    #${NC}"
     echo -e "${RED}#          - System update & basic hardening/setup                              #${NC}"
     echo -e "${RED}#===============================================================================#${NC}"
     echo
@@ -344,10 +357,10 @@ title() {
 # 软件源与系统更新
 # =========================
 
-# 将 AlmaLinux 官方 repo 切换到指定镜像源（默认加州伯克利 UC Berkeley OCF）
+# 将 AlmaLinux 官方 repo 切换到指定镜像源（默认 MIT，可改为阿里云/其他镜像）
 # 原理：禁用 mirrorlist，启用/替换 baseurl 为指定镜像地址
 switch_to_ca_mirror() {
-    log "Switching AlmaLinux repos to California mirror: $CA_MIRROR"
+    log "Switching AlmaLinux repos to mirror: $CA_MIRROR"
     local repo
     local changed=0
 
@@ -1131,6 +1144,7 @@ main() {
 
     # 3) 打印关键配置，防止误操作
     log "Configuration:"
+    log "  LOG_FILE=$LOG_FILE"
     log "  TIMEZONE=$TIMEZONE"
     log "  CONFIGURE_CHINESE_SUPPORT=${CONFIGURE_CHINESE_SUPPORT} (install Chinese langpacks/fonts only, no locale switch)"
     log "  CA_MIRROR=$CA_MIRROR"
@@ -1182,7 +1196,8 @@ main() {
     echo
     ok "All done."
     echo -e "${YELLOW}Notes:${NC}"
-    echo -e "  - Mirror switched to: ${CA_MIRROR} (California)"
+    echo -e "  - Log file: ${LOG_FILE}"
+    echo -e "  - Mirror switched to: ${CA_MIRROR}"
     echo -e "  - Timezone: ${TIMEZONE}"
     if [[ "$CONFIGURE_CHINESE_SUPPORT" == "yes" ]]; then
         echo -e "  - Chinese support: language packs/fonts installed (system locale unchanged)"
