@@ -46,10 +46,10 @@ export PATH
 # 可通过环境变量预填：NEW_HOSTNAME=ca-node-01 ./almalinux_init_script.sh
 NEW_HOSTNAME="${NEW_HOSTNAME:-}"
 
-# 加州本地镜像（Fremont, CA - FCIX），用于替换 AlmaLinux 官方 repo 中的 baseurl
-# 说明：服务器在美国加州时，使用加州镜像通常可获得更稳定/更低延迟的更新体验
-CA_MIRROR="${CA_MIRROR:-https://almalinux.mirror.fcix.net/almalinux}"
-# 备选加州镜像（Berkeley, CA）：https://mirrors.ocf.berkeley.edu/almalinux
+# 更新源地址（默认使用加州伯克利 UC Berkeley OCF 镜像，替代 AlmaLinux 官方源以提升稳定性）
+# 说明：如果该镜像不可用，可手动改为下方备选 CA 镜像
+CA_MIRROR="${CA_MIRROR:-https://mirrors.ocf.berkeley.edu/almalinux}"
+# 备选加州镜像（Fremont, CA）：https://almalinux.mirror.fcix.net/almalinux
 
 # 系统时区（美国加州）
 TIMEZONE="${TIMEZONE:-America/Los_Angeles}"
@@ -258,11 +258,11 @@ prompt_input() {
 # - 静态 IP：默认先询问是否配置；仅在确认后才继续输入网络参数
 collect_user_input() {
     echo
-    log "Please provide required settings (press Enter to accept default/skip where allowed)."
+    log "请输入必要的配置信息（直接按 Enter 可使用默认值/跳过可选项）。"
 
     # 主机名（可跳过）
     if [[ -z "$NEW_HOSTNAME" ]]; then
-        NEW_HOSTNAME="$(prompt_input "Enter new hostname (leave empty to skip)" "")"
+        NEW_HOSTNAME="$(prompt_input "请输入新主机名（留空则跳过）" "")"
     else
         log "NEW_HOSTNAME prefilled: $NEW_HOSTNAME"
     fi
@@ -270,61 +270,61 @@ collect_user_input() {
     # SSH 端口（启用 SSH 时询问，支持自定义端口）
     if [[ "$ENABLE_SSHD" == "yes" ]]; then
         local port_input
-        port_input="$(prompt_input "Enter SSH port" "$SSH_PORT")"
+        port_input="$(prompt_input "请输入 SSH 端口" "$SSH_PORT")"
         SSH_PORT="$port_input"
     fi
 
     # 是否配置静态 IP（人工确认）
     if [[ "$SET_STATIC_IP" != "yes" ]]; then
-        if confirm "Configure static IP now? (not recommended over SSH unless you have console access)"; then
+        if confirm "是否现在配置静态 IP？（通过 SSH 远程执行时不建议，除非有控制台）"; then
             SET_STATIC_IP="yes"
         fi
     fi
 
     # 仅在需要配置静态 IP 时才收集网络参数
     if [[ "$SET_STATIC_IP" == "yes" ]]; then
-        warn "Static IP configuration can disconnect your SSH session if values are wrong."
-        NET_INTERFACE="$(prompt_input "Network interface name (e.g. eth0/ens192)" "$NET_INTERFACE")"
-        NET_IP="$(prompt_input "Static IP address (e.g. 192.168.1.100)" "$NET_IP")"
-        NET_MASK="$(prompt_input "Netmask or CIDR prefix (e.g. 255.255.255.0 or 24)" "$NET_MASK")"
-        NET_GATEWAY="$(prompt_input "Gateway (e.g. 192.168.1.1)" "$NET_GATEWAY")"
-        NET_DNS="$(prompt_input "DNS server (e.g. 1.1.1.1)" "${NET_DNS:-1.1.1.1}")"
+        warn "静态 IP 配置错误可能导致 SSH 断开，请确认参数正确。"
+        NET_INTERFACE="$(prompt_input "请输入网卡接口名（如 eth0/ens192）" "$NET_INTERFACE")"
+        NET_IP="$(prompt_input "请输入静态 IP 地址（如 192.168.1.100）" "$NET_IP")"
+        NET_MASK="$(prompt_input "请输入子网掩码或 CIDR 前缀（如 255.255.255.0 或 24）" "$NET_MASK")"
+        NET_GATEWAY="$(prompt_input "请输入网关（如 192.168.1.1）" "$NET_GATEWAY")"
+        NET_DNS="$(prompt_input "请输入 DNS 服务器（如 1.1.1.1）" "${NET_DNS:-1.1.1.1}")"
     fi
 
     # SSH 密钥处理（导入已有公钥 / 新生成密钥对）
     local kmode
-    kmode="$(prompt_input "SSH key mode (skip/import/generate)" "$SSH_KEY_MODE")"
+    kmode="$(prompt_input "请选择 SSH 密钥处理方式（skip=跳过 / import=导入公钥 / generate=生成新密钥）" "$SSH_KEY_MODE")"
     case "$kmode" in
         skip|import|generate) SSH_KEY_MODE="$kmode" ;;
-        *) warn "Unknown SSH key mode '$kmode', fallback to 'skip'."; SSH_KEY_MODE="skip" ;;
+        *) warn "未知的 SSH 密钥模式 '$kmode'，已回退为 'skip'。"; SSH_KEY_MODE="skip" ;;
     esac
 
     if [[ "$SSH_KEY_MODE" == "import" ]]; then
         # 若未预填公钥内容，则询问公钥文件路径
         if [[ -z "$SSH_PUBKEY" && -z "$SSH_PUBKEY_FILE" ]]; then
-            SSH_PUBKEY_FILE="$(prompt_input "Public key file path to import (leave empty to use KEY_ZIP/default)" "")"
+            SSH_PUBKEY_FILE="$(prompt_input "请输入要导入的公钥文件路径（留空则使用 KEY_ZIP/默认值）" "")"
         fi
         if [[ -z "$SSH_PUBKEY" && -z "$SSH_PUBKEY_FILE" && -z "$KEY_ZIP" ]]; then
-            warn "Import mode selected but no public key source provided."
+            warn "已选择导入公钥模式，但未提供公钥来源。"
         fi
     elif [[ "$SSH_KEY_MODE" == "generate" ]]; then
-        SSH_KEY_TYPE="$(prompt_input "SSH key type to generate (ed25519/rsa)" "$SSH_KEY_TYPE")"
-        SSH_KEY_FILE="$(prompt_input "Private key output path" "$SSH_KEY_FILE")"
-        SSH_KEY_COMMENT="$(prompt_input "SSH key comment" "$SSH_KEY_COMMENT")"
+        SSH_KEY_TYPE="$(prompt_input "请选择要生成的 SSH 密钥类型（ed25519/rsa）" "$SSH_KEY_TYPE")"
+        SSH_KEY_FILE="$(prompt_input "请输入私钥保存路径" "$SSH_KEY_FILE")"
+        SSH_KEY_COMMENT="$(prompt_input "请输入 SSH 密钥注释（comment）" "$SSH_KEY_COMMENT")"
     fi
 
     # 内核升级选项（支持稳定版/最新版）
     if [[ "$ENABLE_KERNEL_UPGRADE" == "yes" ]]; then
         local kchan
-        kchan="$(prompt_input "Kernel channel (stable/latest)" "$KERNEL_CHANNEL")"
+        kchan="$(prompt_input "请选择内核通道（stable=稳定版 / latest=最新版）" "$KERNEL_CHANNEL")"
         case "$kchan" in
             stable|latest) KERNEL_CHANNEL="$kchan" ;;
-            *) warn "Unknown kernel channel '$kchan', fallback to 'stable'."; KERNEL_CHANNEL="stable" ;;
+            *) warn "未知的内核通道 '$kchan'，已回退为 'stable'。"; KERNEL_CHANNEL="stable" ;;
         esac
     fi
 
     echo
-    ok "Input collection completed."
+    ok "配置输入完成。"
 }
 
 # =========================
@@ -344,8 +344,8 @@ title() {
 # 软件源与系统更新
 # =========================
 
-# 将 AlmaLinux 官方 repo 切换到加州镜像（默认 FCIX Fremont, CA）
-# 原理：禁用 mirrorlist，启用/替换 baseurl 为指定 CA 镜像地址
+# 将 AlmaLinux 官方 repo 切换到指定镜像源（默认加州伯克利 UC Berkeley OCF）
+# 原理：禁用 mirrorlist，启用/替换 baseurl 为指定镜像地址
 switch_to_ca_mirror() {
     log "Switching AlmaLinux repos to California mirror: $CA_MIRROR"
     local repo
