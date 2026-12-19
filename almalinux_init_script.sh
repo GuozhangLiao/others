@@ -19,7 +19,7 @@
 #  11) 安装并配置 fail2ban（SSH 防暴力破解）
 #  12) 安装并配置 dnf-automatic（自动更新）
 #  13) 配置 journald 日志限制（防止日志占满磁盘）
-#  14) 可选：安装 Cockpit、SSH 密钥（导入/新生成）、配置静态 IP
+#  14) 可选：SSH 密钥（导入/新生成）、配置静态 IP
 #
 # 使用说明:
 #   - 脚本运行时会人工输入/确认关键参数（主机名、SSH 端口、是否配置静态 IP 等）
@@ -47,7 +47,7 @@ mkdir -p "$SCRIPT_DIR"
 touch "$LOG_FILE"
 # 同时输出到终端和日志文件（保留交互输入）
 exec > >(tee -a "$LOG_FILE") 2>&1
-echo "[INFO] Log file: $LOG_FILE"
+echo "[INFO] Log file / 日志文件: $LOG_FILE"
 
 # =========================
 # 配置区（可按需修改）
@@ -89,9 +89,6 @@ SSH_PASSWORD_AUTH="${SSH_PASSWORD_AUTH:-yes}"
 # -------------------------
 # 可选功能
 # -------------------------
-# 是否安装 Cockpit Web 管理面板
-ENABLE_COCKPIT="${ENABLE_COCKPIT:-no}"   # yes/no
-
 # SSH 密钥处理（可选）
 # 模式：
 # - skip     : 不处理
@@ -190,7 +187,7 @@ die() {
 
 # 打印并执行命令（便于排查执行过程）
 run() {
-    log "Running: $*"
+    log "Running / 执行: $*"
     "$@"
 }
 
@@ -200,13 +197,13 @@ run() {
 
 # 必须 root 运行（系统配置/安装软件/改 sshd 都需要 root 权限）
 require_root() {
-    [[ "${EUID:-$(id -u)}" -eq 0 ]] || die "Please run as root."
+    [[ "${EUID:-$(id -u)}" -eq 0 ]] || die "Please run as root. / 请使用 root 用户运行此脚本。"
 }
 
 # 检查操作系统是否为 AlmaLinux 8/9/10
 check_os() {
     if [[ ! -f /etc/os-release ]]; then
-        die "/etc/os-release not found. This script supports AlmaLinux only."
+        die "/etc/os-release not found. This script supports AlmaLinux only. / 未找到 /etc/os-release，仅支持 AlmaLinux。"
     fi
 
     # 读取系统信息（ID/VERSION_ID/PRETTY_NAME 等）
@@ -218,19 +215,19 @@ check_os() {
 
     # 仅支持 AlmaLinux
     if [[ "$id" != "almalinux" ]]; then
-        die "Unsupported OS: ${PRETTY_NAME:-$id}. This script is for AlmaLinux 8/9/10."
+        die "Unsupported OS: ${PRETTY_NAME:-$id}. This script is for AlmaLinux 8/9/10. / 不支持的系统，仅支持 AlmaLinux 8/9/10。"
     fi
 
     # 非 8/9/10 给出警告但允许继续（方便未来版本调试）
     if [[ "$major" != "8" && "$major" != "9" && "$major" != "10" ]]; then
-        warn "Detected AlmaLinux ${ver}. Script is tested for 8/9/10; continuing cautiously."
+        warn "Detected AlmaLinux ${ver}. Script is tested for 8/9/10; continuing cautiously. / 检测到 AlmaLinux ${ver}，脚本按 8/9/10 测试，将继续尝试。"
     fi
 
     # 导出给后续逻辑使用（如需要）
     OS_ID="$id"
     OS_VERSION="$ver"
     OS_MAJOR="$major"
-    ok "Detected ${PRETTY_NAME:-AlmaLinux $ver} (major=$OS_MAJOR)."
+    ok "Detected ${PRETTY_NAME:-AlmaLinux $ver} (major=$OS_MAJOR). / 检测到系统: ${PRETTY_NAME:-AlmaLinux $ver}。"
 }
 
 # 备份文件（带时间戳），避免误改后无法回滚
@@ -271,73 +268,73 @@ prompt_input() {
 # - 静态 IP：默认先询问是否配置；仅在确认后才继续输入网络参数
 collect_user_input() {
     echo
-    log "请输入必要的配置信息（直接按 Enter 可使用默认值/跳过可选项）。"
+    log "Please provide required settings (press Enter to accept default/skip). / 请输入必要的配置信息（直接按 Enter 可使用默认值/跳过可选项）。"
 
     # 主机名（可跳过）
     if [[ -z "$NEW_HOSTNAME" ]]; then
-        NEW_HOSTNAME="$(prompt_input "请输入新主机名（留空则跳过）" "")"
+        NEW_HOSTNAME="$(prompt_input "Enter new hostname (leave empty to skip) / 请输入新主机名（留空则跳过）" "")"
     else
-        log "NEW_HOSTNAME prefilled: $NEW_HOSTNAME"
+        log "NEW_HOSTNAME prefilled / 已预设主机名: $NEW_HOSTNAME"
     fi
 
     # SSH 端口（启用 SSH 时询问，支持自定义端口）
     if [[ "$ENABLE_SSHD" == "yes" ]]; then
         local port_input
-        port_input="$(prompt_input "请输入 SSH 端口" "$SSH_PORT")"
+        port_input="$(prompt_input "Enter SSH port / 请输入 SSH 端口" "$SSH_PORT")"
         SSH_PORT="$port_input"
     fi
 
     # 是否配置静态 IP（人工确认）
     if [[ "$SET_STATIC_IP" != "yes" ]]; then
-        if confirm "是否现在配置静态 IP？（通过 SSH 远程执行时不建议，除非有控制台）"; then
+        if confirm "Configure static IP now? (not recommended over SSH unless you have console access) / 是否现在配置静态 IP？（SSH 远程执行时不建议，除非有控制台）"; then
             SET_STATIC_IP="yes"
         fi
     fi
 
     # 仅在需要配置静态 IP 时才收集网络参数
     if [[ "$SET_STATIC_IP" == "yes" ]]; then
-        warn "静态 IP 配置错误可能导致 SSH 断开，请确认参数正确。"
-        NET_INTERFACE="$(prompt_input "请输入网卡接口名（如 eth0/ens192）" "$NET_INTERFACE")"
-        NET_IP="$(prompt_input "请输入静态 IP 地址（如 192.168.1.100）" "$NET_IP")"
-        NET_MASK="$(prompt_input "请输入子网掩码或 CIDR 前缀（如 255.255.255.0 或 24）" "$NET_MASK")"
-        NET_GATEWAY="$(prompt_input "请输入网关（如 192.168.1.1）" "$NET_GATEWAY")"
-        NET_DNS="$(prompt_input "请输入 DNS 服务器（如 1.1.1.1）" "${NET_DNS:-1.1.1.1}")"
+        warn "Wrong static IP settings may disconnect SSH. / 静态 IP 配置错误可能导致 SSH 断开，请确认参数正确。"
+        NET_INTERFACE="$(prompt_input "Enter network interface name (e.g. eth0/ens192) / 请输入网卡接口名（如 eth0/ens192）" "$NET_INTERFACE")"
+        NET_IP="$(prompt_input "Enter static IP address (e.g. 192.168.1.100) / 请输入静态 IP 地址（如 192.168.1.100）" "$NET_IP")"
+        NET_MASK="$(prompt_input "Enter netmask or CIDR prefix (e.g. 255.255.255.0 or 24) / 请输入子网掩码或 CIDR 前缀（如 255.255.255.0 或 24）" "$NET_MASK")"
+        NET_GATEWAY="$(prompt_input "Enter gateway (e.g. 192.168.1.1) / 请输入网关（如 192.168.1.1）" "$NET_GATEWAY")"
+        NET_DNS="$(prompt_input "Enter DNS server (e.g. 1.1.1.1) / 请输入 DNS 服务器（如 1.1.1.1）" "${NET_DNS:-1.1.1.1}")"
     fi
 
     # SSH 密钥处理（导入已有公钥 / 新生成密钥对）
     local kmode
-    kmode="$(prompt_input "请选择 SSH 密钥处理方式（skip=跳过 / import=导入公钥 / generate=生成新密钥）" "$SSH_KEY_MODE")"
+    kmode="$(prompt_input "Choose SSH key mode (skip/import/generate) / 请选择 SSH 密钥处理方式（skip=跳过 / import=导入公钥 / generate=生成新密钥）" "$SSH_KEY_MODE")"
     case "$kmode" in
         skip|import|generate) SSH_KEY_MODE="$kmode" ;;
-        *) warn "未知的 SSH 密钥模式 '$kmode'，已回退为 'skip'。"; SSH_KEY_MODE="skip" ;;
+        *) warn "Unknown SSH key mode '$kmode', fallback to 'skip'. / 未知的 SSH 密钥模式 '$kmode'，已回退为 'skip'。"; SSH_KEY_MODE="skip" ;;
     esac
 
     if [[ "$SSH_KEY_MODE" == "import" ]]; then
         # 若未预填公钥内容，则询问公钥文件路径
         if [[ -z "$SSH_PUBKEY" && -z "$SSH_PUBKEY_FILE" ]]; then
-            SSH_PUBKEY_FILE="$(prompt_input "请输入要导入的公钥文件路径（留空则使用 KEY_ZIP/默认值）" "")"
+            SSH_PUBKEY_FILE="$(prompt_input "Enter public key file path to import (leave empty to use KEY_ZIP/default) / 请输入要导入的公钥文件路径（留空则使用 KEY_ZIP/默认值）" "")"
         fi
         if [[ -z "$SSH_PUBKEY" && -z "$SSH_PUBKEY_FILE" && -z "$KEY_ZIP" ]]; then
-            warn "已选择导入公钥模式，但未提供公钥来源。"
+            warn "Import mode selected but no public key source provided. / 已选择导入公钥模式，但未提供公钥来源。"
         fi
     elif [[ "$SSH_KEY_MODE" == "generate" ]]; then
-        SSH_KEY_TYPE="$(prompt_input "请选择要生成的 SSH 密钥类型（ed25519/rsa）" "$SSH_KEY_TYPE")"
-        SSH_KEY_FILE="$(prompt_input "请输入私钥保存路径" "$SSH_KEY_FILE")"
-        SSH_KEY_COMMENT="$(prompt_input "请输入 SSH 密钥注释（comment）" "$SSH_KEY_COMMENT")"
+        SSH_KEY_TYPE="$(prompt_input "Choose SSH key type to generate (ed25519/rsa) / 请选择要生成的 SSH 密钥类型（ed25519/rsa）" "$SSH_KEY_TYPE")"
+        SSH_KEY_FILE="$(prompt_input "Enter private key output path / 请输入私钥保存路径" "$SSH_KEY_FILE")"
+        SSH_KEY_COMMENT="$(prompt_input "Enter SSH key comment / 请输入 SSH 密钥注释（comment）" "$SSH_KEY_COMMENT")"
     fi
 
     # 内核升级选项（支持稳定版/最新版）
     if [[ "$ENABLE_KERNEL_UPGRADE" == "yes" ]]; then
         local kchan
-        kchan="$(prompt_input "请选择内核通道（stable=稳定版 / latest=最新版）" "$KERNEL_CHANNEL")"
+        kchan="$(prompt_input "Choose kernel channel (stable/latest) / 请选择内核通道（stable=稳定版 / latest=最新版）" "$KERNEL_CHANNEL")"
         case "$kchan" in
             stable|latest) KERNEL_CHANNEL="$kchan" ;;
-            *) warn "未知的内核通道 '$kchan'，已回退为 'stable'。"; KERNEL_CHANNEL="stable" ;;
+            *) warn "Unknown kernel channel '$kchan', fallback to 'stable'. / 未知的内核通道 '$kchan'，已回退为 'stable'。"; KERNEL_CHANNEL="stable" ;;
         esac
     fi
 
     echo
-    ok "配置输入完成。"
+    ok "Input collection completed. / 配置输入完成。"
 }
 
 # =========================
@@ -360,7 +357,7 @@ title() {
 # 将 AlmaLinux 官方 repo 切换到指定镜像源（默认 MIT，可改为阿里云/其他镜像）
 # 原理：禁用 mirrorlist，启用/替换 baseurl 为指定镜像地址
 switch_to_ca_mirror() {
-    log "Switching AlmaLinux repos to mirror: $CA_MIRROR"
+    log "Switching AlmaLinux repos to mirror / 正在切换 AlmaLinux 软件源: $CA_MIRROR"
     local repo
     local changed=0
 
@@ -370,7 +367,7 @@ switch_to_ca_mirror() {
     shopt -u nullglob
 
     if [[ ${#repos[@]} -eq 0 ]]; then
-        warn "No AlmaLinux repo files found under /etc/yum.repos.d/. Skipping mirror switch."
+        warn "No AlmaLinux repo files found under /etc/yum.repos.d/. Skipping mirror switch. / 未找到 AlmaLinux repo 文件，跳过换源。"
         return 0
     fi
 
@@ -397,31 +394,31 @@ switch_to_ca_mirror() {
         fi
 
         changed=1
-        ok "Updated repo file: $repo"
+        ok "Updated repo file / 已更新 repo 文件: $repo"
     done
 
     if [[ "$changed" -eq 0 ]]; then
-        warn "No repo files were changed."
+        warn "No repo files were changed. / 未修改任何 repo 文件。"
     fi
 }
 
 # 刷新缓存并升级系统
 dnf_refresh_and_upgrade() {
-    log "Cleaning DNF cache and rebuilding metadata..."
+    log "Cleaning DNF cache and rebuilding metadata... / 正在清理 DNF 缓存并重建元数据..."
     run dnf -y clean all
     run dnf -y makecache
 
-    log "Upgrading system packages..."
+    log "Upgrading system packages... / 正在升级系统软件包..."
     run dnf -y upgrade --refresh
-    ok "System update completed."
+    ok "System update completed. / 系统更新完成。"
 }
 
 # 安装 EPEL（很多常用工具如 htop/iftop 依赖 EPEL）
 install_epel() {
-    log "Installing EPEL repository..."
+    log "Installing EPEL repository... / 正在安装 EPEL 仓库..."
     run dnf -y install epel-release
     run dnf -y makecache
-    ok "EPEL installed/enabled."
+    ok "EPEL installed/enabled. / EPEL 已安装并启用。"
 }
 
 # =========================
@@ -430,31 +427,31 @@ install_epel() {
 
 # 设置系统时区
 set_timezone() {
-    log "Setting timezone to ${TIMEZONE}..."
+    log "Setting timezone to ${TIMEZONE}... / 正在设置时区为 ${TIMEZONE}..."
     # 先检查时区是否存在，避免写入无效值
     if timedatectl list-timezones | grep -qx "$TIMEZONE"; then
         run timedatectl set-timezone "$TIMEZONE"
-        ok "Timezone set to $(timedatectl show -p Timezone --value)."
+        ok "Timezone set to $(timedatectl show -p Timezone --value). / 时区设置完成。"
     else
-        warn "Timezone '$TIMEZONE' not found. Skipping."
+        warn "Timezone '$TIMEZONE' not found. Skipping. / 未找到时区 '$TIMEZONE'，跳过。"
     fi
 }
 
 # 安装并启用 chrony（NTP 时间同步，AlmaLinux 推荐）
 setup_chrony() {
-    log "Installing and enabling chrony (NTP)..."
+    log "Installing and enabling chrony (NTP)... / 正在安装并启用 chrony 时间同步..."
     run dnf -y install chrony
     run systemctl enable --now chronyd
 
     # 尝试立即校正时间（失败不致命）
     run chronyc -a makestep || true
     run chronyc tracking || true
-    ok "Chrony is enabled and running."
+    ok "Chrony is enabled and running. / chrony 已启用并运行。"
 }
 
 # 安装常用工具包（按可用性安装，避免个别包不存在导致整个流程失败）
 install_common_packages() {
-    log "Installing common packages..."
+    log "Installing common packages... / 正在安装常用软件包..."
     local pkgs=(
         wget curl vim-minimal vim tar zip unzip
         net-tools bind-utils iproute iputils
@@ -470,24 +467,24 @@ install_common_packages() {
         if dnf -q list --available "$p" >/dev/null 2>&1 || dnf -q list --installed "$p" >/dev/null 2>&1; then
             to_install+=("$p")
         else
-            warn "Package not available, skipping: $p"
+            warn "Package not available, skipping / 软件包不可用，跳过: $p"
         fi
     done
 
     if [[ ${#to_install[@]} -gt 0 ]]; then
         run dnf -y install "${to_install[@]}"
     fi
-    ok "Common packages installed."
+    ok "Common packages installed. / 常用软件包安装完成。"
 }
 
 # 配置中文支持（默认执行：安装中文语言包/中文字库，不切换系统默认 locale）
 configure_chinese_support() {
     if [[ "$CONFIGURE_CHINESE_SUPPORT" != "yes" ]]; then
-        log "CONFIGURE_CHINESE_SUPPORT!=yes, skipping Chinese language/fonts setup."
+        log "CONFIGURE_CHINESE_SUPPORT!=yes, skipping Chinese language/fonts setup. / 未启用中文支持安装，跳过。"
         return 0
     fi
 
-    log "Installing Chinese language packs and fonts (without changing system locale)..."
+    log "Installing Chinese language packs and fonts (without changing system locale)... / 正在安装中文语言包和字体（不切换系统 locale）..."
 
     # 安装中文语言包（glibc langpack），用于系统具备中文 locale/字符处理能力
     local lang_pkgs=(
@@ -498,9 +495,9 @@ configure_chinese_support() {
     local p
     for p in "${lang_pkgs[@]}"; do
         if dnf -q list --available "$p" >/dev/null 2>&1 || dnf -q list --installed "$p" >/dev/null 2>&1; then
-            run dnf -y install "$p" || warn "Failed to install $p, continuing."
+            run dnf -y install "$p" || warn "Failed to install $p, continuing. / 安装 $p 失败，继续。"
         else
-            warn "Language package not available, skipping: $p"
+            warn "Language package not available, skipping / 语言包不可用，跳过: $p"
         fi
     done
 
@@ -518,17 +515,17 @@ configure_chinese_support() {
         fi
     done
 
-    ok "Chinese language packs/fonts installed (system locale unchanged)."
+    ok "Chinese language packs/fonts installed (system locale unchanged). / 中文语言包/字体已安装（系统 locale 未更改）。"
 }
 
 # 设置主机名（可选）
 set_hostname() {
     if [[ -z "$NEW_HOSTNAME" ]]; then
-        warn "NEW_HOSTNAME is empty. Skipping hostname change."
+        warn "NEW_HOSTNAME is empty. Skipping hostname change. / 主机名为空，跳过设置。"
         return 0
     fi
 
-    log "Setting hostname to: $NEW_HOSTNAME"
+    log "Setting hostname to: $NEW_HOSTNAME / 正在设置主机名..."
     run hostnamectl set-hostname "$NEW_HOSTNAME"
 
     # 确保 /etc/hosts 中有主机名解析（避免部分程序解析主机名告警）
@@ -537,25 +534,25 @@ set_hostname() {
     else
         echo "127.0.1.1 ${NEW_HOSTNAME}" >> /etc/hosts
     fi
-    ok "Hostname set to: $(hostnamectl --static)"
+    ok "Hostname set to: $(hostnamectl --static) / 主机名设置完成。"
 }
 
 # 配置 SELinux（可选关闭）
 configure_selinux() {
     if [[ "$DISABLE_SELINUX" != "yes" ]]; then
-        log "DISABLE_SELINUX!=yes, skipping SELinux changes."
+        log "DISABLE_SELINUX!=yes, skipping SELinux changes. / 未配置禁用 SELinux，跳过。"
         return 0
     fi
 
-    log "Disabling SELinux (config + current session when possible)..."
+    log "Disabling SELinux (config + current session when possible)... / 正在禁用 SELinux（配置文件 + 当前会话）..."
 
     # 1) 修改配置文件（重启后生效）
     if [[ -f /etc/selinux/config ]]; then
         backup_file /etc/selinux/config
         sed -i 's/^SELINUX=.*/SELINUX=disabled/g' /etc/selinux/config
-        ok "SELinux config set to disabled."
+        ok "SELinux config set to disabled. / SELinux 配置已设为 disabled。"
     else
-        warn "/etc/selinux/config not found."
+        warn "/etc/selinux/config not found. / 未找到 /etc/selinux/config。"
     fi
 
     # 2) 尝试立即切换为宽容模式（当前会话生效；已禁用时可能失败，忽略）
@@ -563,15 +560,15 @@ configure_selinux() {
         local state
         state="$(getenforce || true)"
         if [[ "$state" == "Enforcing" || "$state" == "Permissive" ]]; then
-            setenforce 0 || warn "Could not setenforce 0 (may already be disabled)."
+            setenforce 0 || warn "Could not setenforce 0 (may already be disabled). / 无法执行 setenforce 0（可能已禁用）。"
         fi
-        ok "Current SELinux state: $(getenforce || echo unknown)"
+        ok "Current SELinux state: $(getenforce || echo unknown) / 当前 SELinux 状态已输出。"
     fi
 }
 
 # 配置防火墙（firewalld）
 configure_firewalld() {
-    log "Configuring firewalld..."
+    log "Configuring firewalld... / 正在配置 firewalld 防火墙..."
     run dnf -y install firewalld
     run systemctl enable --now firewalld
 
@@ -595,28 +592,10 @@ configure_firewalld() {
         run firewall-cmd --permanent --add-service=ssh
     fi
 
-    # 可选：放行 Cockpit 服务（9090）
-    if [[ "$ENABLE_COCKPIT" == "yes" ]]; then
-        run firewall-cmd --permanent --add-service=cockpit
-    fi
-
     # 重新加载防火墙规则使其生效
     run firewall-cmd --reload
-    ok "Firewalld configured."
+    ok "Firewalld configured. / firewalld 配置完成。"
     firewall-cmd --list-all || true
-}
-
-# 可选：安装 Cockpit Web 控制台
-install_cockpit() {
-    if [[ "$ENABLE_COCKPIT" != "yes" ]]; then
-        log "ENABLE_COCKPIT!=yes, skipping Cockpit."
-        return 0
-    fi
-
-    log "Installing Cockpit..."
-    run dnf -y install cockpit cockpit-storaged cockpit-packagekit
-    run systemctl enable --now cockpit.socket
-    ok "Cockpit installed and enabled (port 9090/service cockpit)."
 }
 
 # =========================
@@ -626,16 +605,16 @@ install_cockpit() {
 # 配置并启用 SSHD（支持自定义端口）
 configure_sshd() {
     if [[ "$ENABLE_SSHD" != "yes" ]]; then
-        log "ENABLE_SSHD!=yes, skipping SSH server setup."
+        log "ENABLE_SSHD!=yes, skipping SSH server setup. / 未启用 SSH 配置，跳过。"
         return 0
     fi
 
-    log "Configuring OpenSSH server (remote access)..."
+    log "Configuring OpenSSH server (remote access)... / 正在配置 OpenSSH 服务（远程访问）..."
     run dnf -y install openssh-server openssh-clients
 
     # 校验端口号合法性
     if ! [[ "$SSH_PORT" =~ ^[0-9]+$ ]] || (( SSH_PORT < 1 || SSH_PORT > 65535 )); then
-        die "Invalid SSH_PORT: $SSH_PORT"
+        die "Invalid SSH_PORT: $SSH_PORT / SSH 端口无效。"
     fi
 
     # 确保主配置文件包含 drop-in 目录（AlmaLinux 8/9/10 默认通常已包含）
@@ -643,7 +622,7 @@ configure_sshd() {
     if [[ -f "$main_cfg" ]] && ! grep -Eq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf' "$main_cfg"; then
         backup_file "$main_cfg"
         echo 'Include /etc/ssh/sshd_config.d/*.conf' >> "$main_cfg"
-        warn "Added Include directive to $main_cfg"
+        warn "Added Include directive to $main_cfg / 已向 sshd_config 添加 Include 配置。"
     fi
 
     # 使用 drop-in 配置文件，避免直接改主配置导致升级冲突
@@ -668,7 +647,7 @@ UseDNS no
 Subsystem sftp /usr/libexec/openssh/sftp-server
 EOF
 
-    ok "Wrote SSH drop-in config: $dropin"
+    ok "Wrote SSH drop-in config / 已写入 SSH 配置: $dropin"
 
     # 如果使用非 22 端口，且 SELinux 当前是 Enforcing/Permissive，则需要放行端口标签
     # 否则 sshd 可能因 SELinux 限制无法监听新端口
@@ -680,10 +659,10 @@ EOF
                 run dnf -y install policycoreutils-python-utils
                 # 已存在则跳过；不存在则添加（add 失败时尝试 modify）
                 if semanage port -l | awk '{print $1,$3}' | grep -qw "ssh_port_t ${SSH_PORT}/tcp"; then
-                    ok "SELinux already allows ssh_port_t on tcp/${SSH_PORT}"
+                    ok "SELinux already allows ssh_port_t on tcp/${SSH_PORT} / SELinux 已放行该 SSH 端口。"
                 else
                     run semanage port -a -t ssh_port_t -p tcp "$SSH_PORT" || run semanage port -m -t ssh_port_t -p tcp "$SSH_PORT"
-                    ok "SELinux ssh_port_t updated for tcp/${SSH_PORT}"
+                    ok "SELinux ssh_port_t updated for tcp/${SSH_PORT} / 已更新 SELinux SSH 端口标签。"
                 fi
             fi
         fi
@@ -693,13 +672,13 @@ EOF
     run sshd -t
     run systemctl enable --now sshd
     run systemctl reload sshd || run systemctl restart sshd
-    ok "SSHD is enabled and running (port ${SSH_PORT})."
+    ok "SSHD is enabled and running (port ${SSH_PORT}). / SSH 服务已启用并运行。"
 }
 
 # 可选：SSH 密钥处理（导入已有公钥 / 新生成密钥对）
 setup_ssh_key() {
     if [[ "$SSH_KEY_MODE" == "skip" ]]; then
-        log "SSH_KEY_MODE=skip, skipping SSH key setup."
+        log "SSH_KEY_MODE=skip, skipping SSH key setup. / SSH 密钥模式为跳过。"
         return 0
     fi
 
@@ -713,22 +692,22 @@ setup_ssh_key() {
 
     case "$SSH_KEY_MODE" in
         import)
-            log "Importing SSH public key..."
+            log "Importing SSH public key... / 正在导入 SSH 公钥..."
             # 优先级：SSH_PUBKEY > SSH_PUBKEY_FILE > KEY_ZIP
             if [[ -n "$SSH_PUBKEY" ]]; then
                 if ! grep -Fqx "$SSH_PUBKEY" "$auth_keys"; then
                     echo "$SSH_PUBKEY" >> "$auth_keys"
-                    ok "Public key appended to $auth_keys"
+                    ok "Public key appended / 公钥已追加到: $auth_keys"
                 else
-                    ok "Public key already present."
+                    ok "Public key already present. / 公钥已存在。"
                 fi
             elif [[ -n "$SSH_PUBKEY_FILE" && -f "$SSH_PUBKEY_FILE" ]]; then
                 local pub_from_file
                 pub_from_file="$(tr -d '\r' < "$SSH_PUBKEY_FILE" | head -n 1)"
-                [[ -n "$pub_from_file" ]] || die "Public key file is empty: $SSH_PUBKEY_FILE"
+                [[ -n "$pub_from_file" ]] || die "Public key file is empty: $SSH_PUBKEY_FILE / 公钥文件为空。"
                 if ! grep -Fqx "$pub_from_file" "$auth_keys"; then
                     echo "$pub_from_file" >> "$auth_keys"
-                    ok "Public key imported from file: $SSH_PUBKEY_FILE"
+                    ok "Public key imported from file / 已从文件导入公钥: $SSH_PUBKEY_FILE"
                 else
                     ok "Public key already present."
                 fi
@@ -741,20 +720,20 @@ setup_ssh_key() {
                 # 查找 zip 包中的公钥文件（*.pub）
                 local pub
                 pub="$(find "$tmpdir" -type f -name '*.pub' | head -n 1 || true)"
-                [[ -n "$pub" ]] || { rm -rf "$tmpdir"; die "No .pub file found in $KEY_ZIP"; }
+                [[ -n "$pub" ]] || { rm -rf "$tmpdir"; die "No .pub file found in $KEY_ZIP / 压缩包中未找到 .pub 公钥文件。"; }
 
                 # 避免重复写入同一公钥
                 if ! grep -Fqx "$(cat "$pub")" "$auth_keys"; then
                     cat "$pub" >> "$auth_keys"
                 fi
                 rm -rf "$tmpdir"
-                ok "Public key imported from $KEY_ZIP"
+                ok "Public key imported from / 已从压缩包导入公钥: $KEY_ZIP"
             else
-                die "SSH_KEY_MODE=import but no public key source found (set SSH_PUBKEY / SSH_PUBKEY_FILE / KEY_ZIP)."
+                die "SSH_KEY_MODE=import but no public key source found. / 导入模式但未找到公钥来源（请设置 SSH_PUBKEY / SSH_PUBKEY_FILE / KEY_ZIP）。"
             fi
             ;;
         generate)
-            log "Generating new SSH key pair..."
+            log "Generating new SSH key pair... / 正在生成新的 SSH 密钥对..."
             command -v ssh-keygen >/dev/null 2>&1 || run dnf -y install openssh-clients
 
             # 根据密钥类型给默认文件名兜底
@@ -772,7 +751,7 @@ setup_ssh_key() {
 
             # 避免误覆盖已有密钥
             if [[ -f "$SSH_KEY_FILE" || -f "${SSH_KEY_FILE}.pub" ]]; then
-                die "Key file already exists: $SSH_KEY_FILE (or .pub). Please choose another path."
+                die "Key file already exists: $SSH_KEY_FILE (or .pub). Please choose another path. / 密钥文件已存在，请更换路径。"
             fi
 
             # 生成默认注释（优先使用当前主机名）
@@ -789,7 +768,7 @@ setup_ssh_key() {
                     run ssh-keygen -t rsa -b 4096 -C "$key_comment" -f "$SSH_KEY_FILE" -N ""
                     ;;
                 *)
-                    die "Unsupported SSH_KEY_TYPE: $SSH_KEY_TYPE (use ed25519|rsa)"
+                    die "Unsupported SSH_KEY_TYPE: $SSH_KEY_TYPE (use ed25519|rsa) / 不支持的密钥类型。"
                     ;;
             esac
 
@@ -804,10 +783,10 @@ setup_ssh_key() {
 
             GENERATED_SSH_KEY_PRIVATE="$SSH_KEY_FILE"
             GENERATED_SSH_KEY_PUBLIC="${SSH_KEY_FILE}.pub"
-            ok "SSH key pair generated."
+            ok "SSH key pair generated. / SSH 密钥对已生成。"
             ;;
         *)
-            die "Invalid SSH_KEY_MODE: $SSH_KEY_MODE (use skip|import|generate)"
+            die "Invalid SSH_KEY_MODE: $SSH_KEY_MODE (use skip|import|generate) / 无效的 SSH_KEY_MODE。"
             ;;
     esac
 
@@ -817,8 +796,8 @@ setup_ssh_key() {
         run systemctl reload sshd || run systemctl restart sshd
     fi
 
-    ok "SSH key setup completed (mode=${SSH_KEY_MODE})."
-    warn "If you plan to disable password login, test key login first (port: ${SSH_PORT})."
+    ok "SSH key setup completed (mode=${SSH_KEY_MODE}). / SSH 密钥配置完成。"
+    warn "If you plan to disable password login, test key login first (port: ${SSH_PORT}). / 如计划禁用密码登录，请先测试密钥登录。"
 }
 
 # =========================
@@ -829,14 +808,14 @@ setup_ssh_key() {
 # 参数: <连接名> <IP/CIDR> <网关> <DNS>
 configure_static_ip_nmcli() {
     local con="$1" ipcidr="$2" gw="$3" dns="$4"
-    log "Configuring static IP via nmcli on connection '$con'..."
+    log "Configuring static IP via nmcli on connection '$con'... / 正在通过 nmcli 配置静态 IP..."
     run nmcli con mod "$con" ipv4.addresses "$ipcidr"
     run nmcli con mod "$con" ipv4.gateway "$gw"
     run nmcli con mod "$con" ipv4.dns "$dns"
     run nmcli con mod "$con" ipv4.method manual
     run nmcli con mod "$con" connection.autoconnect yes
     run nmcli con up "$con"
-    ok "Static IP configured for $con."
+    ok "Static IP configured for $con. / 静态 IP 配置完成。"
 }
 
 # 根据人工输入配置静态 IP（默认不执行）
@@ -845,7 +824,7 @@ maybe_configure_static_ip() {
 
     # 基本校验（避免空值导致 nmcli 报错或错误配置）
     [[ -n "$NET_INTERFACE" && -n "$NET_IP" && -n "$NET_MASK" && -n "$NET_GATEWAY" ]] || \
-        die "Incomplete static IP input (need interface/IP/mask/gateway)."
+        die "Incomplete static IP input (need interface/IP/mask/gateway). / 静态 IP 输入不完整（需要网卡/IP/掩码/网关）。"
 
     # 支持两种掩码格式：
     # - CIDR 前缀（如 24）
@@ -859,7 +838,7 @@ print(ipaddress.IPv4Network('0.0.0.0/$NET_MASK').prefixlen)
 PY
 )"
         else
-            die "Netmask format detected but python3 not available to convert. Use CIDR prefix (e.g. 24)."
+            die "Netmask format detected but python3 not available to convert. Use CIDR prefix (e.g. 24). / 检测到点分掩码但无 python3 转换，请使用 CIDR 前缀（如 24）。"
         fi
     fi
 
@@ -873,7 +852,7 @@ PY
 # 配置内核保留策略（避免旧内核被自动清理）
 configure_kernel_retention() {
     local dnf_conf="/etc/dnf/dnf.conf"
-    [[ -f "$dnf_conf" ]] || { warn "$dnf_conf not found, skipping kernel retention config."; return 0; }
+    [[ -f "$dnf_conf" ]] || { warn "$dnf_conf not found, skipping kernel retention config. / 未找到 dnf.conf，跳过内核保留配置。"; return 0; }
 
     backup_file "$dnf_conf"
 
@@ -884,17 +863,17 @@ configure_kernel_retention() {
         echo "installonly_limit=${KERNEL_KEEP_LIMIT}" >> "$dnf_conf"
     fi
 
-    ok "Kernel retention configured (installonly_limit=${KERNEL_KEEP_LIMIT})."
+    ok "Kernel retention configured (installonly_limit=${KERNEL_KEEP_LIMIT}). / 内核保留策略已配置。"
 }
 
 # 内核升级模块（支持 stable/latest）
 upgrade_kernel() {
     if [[ "$ENABLE_KERNEL_UPGRADE" != "yes" ]]; then
-        log "ENABLE_KERNEL_UPGRADE!=yes, skipping kernel upgrade."
+        log "ENABLE_KERNEL_UPGRADE!=yes, skipping kernel upgrade. / 未启用内核升级，跳过。"
         return 0
     fi
 
-    log "Kernel upgrade module (channel=${KERNEL_CHANNEL})..."
+    log "Kernel upgrade module (channel=${KERNEL_CHANNEL})... / 内核升级模块（通道=${KERNEL_CHANNEL}）..."
     configure_kernel_retention
 
     local before after
@@ -903,20 +882,20 @@ upgrade_kernel() {
     case "$KERNEL_CHANNEL" in
         stable)
             # 使用 AlmaLinux 官方仓库内核（稳定）
-            log "Upgrading kernel from official AlmaLinux repositories (stable channel)..."
+            log "Upgrading kernel from official AlmaLinux repositories (stable channel)... / 正在从 AlmaLinux 官方仓库升级稳定版内核..."
             run dnf -y upgrade kernel kernel-core kernel-modules kernel-tools kernel-tools-libs --refresh || \
                 run dnf -y upgrade kernel --refresh
             ;;
         latest)
             # 使用 ELRepo kernel-ml（主线最新）
-            log "Upgrading kernel from ELRepo kernel-ml (latest/mainline channel)..."
+            log "Upgrading kernel from ELRepo kernel-ml (latest/mainline channel)... / 正在从 ELRepo 安装最新版 mainline 内核..."
             run rpm --import https://www.elrepo.org/RPM-GPG-KEY-elrepo.org
 
             # 安装 ELRepo 源（按系统主版本）
             if ! rpm -q elrepo-release >/dev/null 2>&1; then
                 run dnf -y install "https://www.elrepo.org/elrepo-release-${OS_MAJOR}.el${OS_MAJOR}.elrepo.noarch.rpm"
             else
-                ok "elrepo-release already installed."
+                ok "elrepo-release already installed. / elrepo-release 已安装。"
             fi
 
             # 安装最新主线内核（保留旧内核，不卸载）
@@ -928,25 +907,25 @@ upgrade_kernel() {
                 local new_kernel
                 new_kernel="$(ls -1 /boot/vmlinuz-*elrepo* 2>/dev/null | sort -V | tail -n 1 || true)"
                 if [[ -n "$new_kernel" ]]; then
-                    run grubby --set-default="$new_kernel" || warn "Failed to set default kernel via grubby."
-                    ok "Default boot kernel set to: $new_kernel"
+                    run grubby --set-default="$new_kernel" || warn "Failed to set default kernel via grubby. / 通过 grubby 设置默认内核失败。"
+                    ok "Default boot kernel set to / 默认启动内核已设置为: $new_kernel"
                 else
-                    warn "No ELRepo kernel image found under /boot; skipping grub default update."
+                    warn "No ELRepo kernel image found under /boot; skipping grub default update. / 未找到 ELRepo 内核镜像，跳过默认启动项设置。"
                 fi
             else
-                warn "grubby not found; skipping default boot kernel update."
+                warn "grubby not found; skipping default boot kernel update. / 未找到 grubby，跳过默认启动项设置。"
             fi
             ;;
         *)
-            die "Invalid KERNEL_CHANNEL: $KERNEL_CHANNEL (use stable|latest)"
+            die "Invalid KERNEL_CHANNEL: $KERNEL_CHANNEL (use stable|latest) / 无效的内核通道。"
             ;;
     esac
 
     after="$(rpm -q kernel kernel-ml 2>/dev/null | tail -n 5 || true)"
-    ok "Kernel upgrade step finished. Current running kernel: ${before}"
-    log "Installed kernel packages (recent):"
+    ok "Kernel upgrade step finished. Current running kernel / 内核升级步骤完成。当前运行内核: ${before}"
+    log "Installed kernel packages (recent) / 最近安装的内核包:"
     echo "${after:-<none>}" | sed 's/^/  - /'
-    warn "Kernel changes take effect after reboot. Old kernels are kept (installonly_limit=${KERNEL_KEEP_LIMIT})."
+    warn "Kernel changes take effect after reboot. Old kernels are kept (installonly_limit=${KERNEL_KEEP_LIMIT}). / 内核变更需重启后生效，旧内核已保留。"
 }
 
 # =========================
@@ -956,14 +935,14 @@ upgrade_kernel() {
 # 安装并配置 fail2ban（保护 SSH）
 configure_fail2ban() {
     if [[ "$INSTALL_FAIL2BAN" != "yes" ]]; then
-        log "INSTALL_FAIL2BAN!=yes, skipping fail2ban."
+        log "INSTALL_FAIL2BAN!=yes, skipping fail2ban. / 未启用 fail2ban，跳过。"
         return 0
     fi
 
-    log "Installing and configuring fail2ban..."
+    log "Installing and configuring fail2ban... / 正在安装并配置 fail2ban..."
     run dnf -y install fail2ban
     # firewalld 集成包（不同发行版命名可能不同，缺失时不阻断）
-    dnf -y install fail2ban-firewalld >/dev/null 2>&1 || warn "fail2ban-firewalld not installed separately (may already be included)."
+    dnf -y install fail2ban-firewalld >/dev/null 2>&1 || warn "fail2ban-firewalld not installed separately (may already be included). / fail2ban-firewalld 未单独安装（可能已包含）。"
 
     # 使用 jail.local 覆盖默认配置，避免直接修改 jail.conf
     local jail_local="/etc/fail2ban/jail.local"
@@ -991,21 +970,21 @@ port = ${SSH_PORT}
 logpath = %(sshd_log)s
 EOF
 
-    ok "Wrote fail2ban config: $jail_local"
+    ok "Wrote fail2ban config / 已写入 fail2ban 配置: $jail_local"
 
     run systemctl enable --now fail2ban
     run fail2ban-client reload || run systemctl restart fail2ban
-    ok "fail2ban is enabled and running (sshd jail on port ${SSH_PORT})."
+    ok "fail2ban is enabled and running (sshd jail on port ${SSH_PORT}). / fail2ban 已启用并运行。"
 }
 
 # 安装并配置 dnf-automatic（自动更新）
 configure_dnf_automatic() {
     if [[ "$INSTALL_DNF_AUTOMATIC" != "yes" ]]; then
-        log "INSTALL_DNF_AUTOMATIC!=yes, skipping dnf-automatic."
+        log "INSTALL_DNF_AUTOMATIC!=yes, skipping dnf-automatic. / 未启用 dnf-automatic，跳过。"
         return 0
     fi
 
-    log "Installing and configuring dnf-automatic..."
+    log "Installing and configuring dnf-automatic... / 正在安装并配置 dnf-automatic..."
     run dnf -y install dnf-automatic
 
     local conf="/etc/dnf/automatic.conf"
@@ -1021,7 +1000,7 @@ configure_dnf_automatic() {
         grep -q '^apply_updates =' "$conf" || echo "apply_updates = ${DNF_AUTOMATIC_APPLY_UPDATES}" >> "$conf"
         grep -q '^download_updates =' "$conf" || echo "download_updates = yes" >> "$conf"
     else
-        warn "$conf not found; skipping config edits."
+        warn "$conf not found; skipping config edits. / 未找到配置文件，跳过修改。"
     fi
 
     # AlmaLinux 8/9/10 使用 systemd timer（不同版本 timer 名称可能不同）
@@ -1043,22 +1022,22 @@ configure_dnf_automatic() {
 
     if [[ -n "$timer" ]]; then
         run systemctl enable --now "$timer"
-        ok "Enabled timer: $timer"
+        ok "Enabled timer / 已启用定时器: $timer"
     else
-        warn "dnf-automatic timer unit not found. Please check manually."
+        warn "dnf-automatic timer unit not found. Please check manually. / 未找到 dnf-automatic 定时器，请手动检查。"
     fi
 
-    ok "dnf-automatic configured (upgrade_type=${DNF_AUTOMATIC_UPGRADE_TYPE}, apply_updates=${DNF_AUTOMATIC_APPLY_UPDATES})."
+    ok "dnf-automatic configured (upgrade_type=${DNF_AUTOMATIC_UPGRADE_TYPE}, apply_updates=${DNF_AUTOMATIC_APPLY_UPDATES}). / dnf-automatic 配置完成。"
 }
 
 # 配置 journald 日志大小限制
 configure_journald() {
     if [[ "$CONFIGURE_JOURNALD" != "yes" ]]; then
-        log "CONFIGURE_JOURNALD!=yes, skipping journald config."
+        log "CONFIGURE_JOURNALD!=yes, skipping journald config. / 未启用 journald 配置，跳过。"
         return 0
     fi
 
-    log "Configuring journald limits..."
+    log "Configuring journald limits... / 正在配置 journald 日志限制..."
     run mkdir -p /etc/systemd/journald.conf.d
 
     local dropin="/etc/systemd/journald.conf.d/99-init-script.conf"
@@ -1079,11 +1058,11 @@ RuntimeMaxUse=${JOURNALD_RUNTIME_MAX_USE}
 Storage=persistent
 EOF
 
-    ok "Wrote journald drop-in: $dropin"
+    ok "Wrote journald drop-in / 已写入 journald 配置: $dropin"
 
     # 重启 journald 使配置生效
     run systemctl restart systemd-journald
-    ok "journald configured (SystemMaxUse=${JOURNALD_SYSTEM_MAX_USE}, RuntimeMaxUse=${JOURNALD_RUNTIME_MAX_USE})."
+    ok "journald configured (SystemMaxUse=${JOURNALD_SYSTEM_MAX_USE}, RuntimeMaxUse=${JOURNALD_RUNTIME_MAX_USE}). / journald 配置完成。"
 }
 
 # =========================
@@ -1092,40 +1071,40 @@ EOF
 
 # 清理临时/敏感文件（仅删除脚本明确使用的文件，不做全盘扫描）
 cleanup() {
-    log "Cleaning up temporary files..."
+    log "Cleaning up temporary files... / 正在清理临时文件..."
 
     # 如果导入模式使用了 key.zip，默认删除（可通过 KEEP_KEY_ZIP=yes 保留）
     if [[ "${SSH_KEY_MODE}" == "import" && -f "$KEY_ZIP" && "${KEEP_KEY_ZIP:-no}" != "yes" ]]; then
         rm -f -- "$KEY_ZIP"
-        ok "Removed $KEY_ZIP"
+        ok "Removed / 已删除: $KEY_ZIP"
     fi
 
     # 清理 DNF 缓存与无用依赖
     run dnf -y autoremove || true
     run dnf -y clean all || true
-    ok "Cleanup done."
+    ok "Cleanup done. / 清理完成。"
 }
 
 # 根据配置决定是否重启
 maybe_reboot() {
     case "$REBOOT_AFTER" in
         yes)
-            warn "Rebooting system now..."
+            warn "Rebooting system now... / 系统即将重启..."
             reboot
             ;;
         no)
-            ok "Reboot skipped."
+            ok "Reboot skipped. / 已跳过重启。"
             ;;
         ask)
-            if confirm "Reboot now? (recommended after kernel/SELinux changes)"; then
-                warn "Rebooting..."
+            if confirm "Reboot now? (recommended after kernel/SELinux changes) / 是否现在重启？（内核/SELinux 变更后建议重启）"; then
+                warn "Rebooting... / 正在重启..."
                 reboot
             else
                 ok "Reboot skipped."
             fi
             ;;
         *)
-            warn "Unknown REBOOT_AFTER='$REBOOT_AFTER' (use ask|yes|no). Skipping reboot."
+            warn "Unknown REBOOT_AFTER='$REBOOT_AFTER' (use ask|yes|no). Skipping reboot. / REBOOT_AFTER 值无效，跳过重启。"
             ;;
     esac
 }
@@ -1143,7 +1122,7 @@ main() {
     collect_user_input
 
     # 3) 打印关键配置，防止误操作
-    log "Configuration:"
+    log "Configuration / 配置信息:"
     log "  LOG_FILE=$LOG_FILE"
     log "  TIMEZONE=$TIMEZONE"
     log "  CONFIGURE_CHINESE_SUPPORT=${CONFIGURE_CHINESE_SUPPORT} (install Chinese langpacks/fonts only, no locale switch)"
@@ -1151,7 +1130,6 @@ main() {
     log "  NEW_HOSTNAME=${NEW_HOSTNAME:-<skip>}"
     log "  DISABLE_SELINUX=$DISABLE_SELINUX"
     log "  ENABLE_SSHD=$ENABLE_SSHD (port=${SSH_PORT}, root_login=${SSH_PERMIT_ROOT_LOGIN}, password_auth=${SSH_PASSWORD_AUTH})"
-    log "  ENABLE_COCKPIT=$ENABLE_COCKPIT"
     log "  SET_STATIC_IP=$SET_STATIC_IP"
     log "  SSH_KEY_MODE=$SSH_KEY_MODE"
     log "  INSTALL_FAIL2BAN=$INSTALL_FAIL2BAN"
@@ -1160,8 +1138,8 @@ main() {
     log "  ENABLE_KERNEL_UPGRADE=$ENABLE_KERNEL_UPGRADE (channel=${KERNEL_CHANNEL}, keep_limit=${KERNEL_KEEP_LIMIT})"
 
     # 4) 执行前确认
-    if ! confirm "Proceed with initialization on this AlmaLinux server?"; then
-        die "Cancelled by user."
+    if ! confirm "Proceed with initialization on this AlmaLinux server? / 确认开始执行初始化？"; then
+        die "Cancelled by user. / 用户已取消。"
     fi
 
     # 5) 软件源切换 + 系统更新
@@ -1181,7 +1159,6 @@ main() {
     # 7) 远程访问与网络相关配置
     configure_sshd
     configure_firewalld
-    #install_cockpit
     set_hostname
     setup_ssh_key
     maybe_configure_static_ip
@@ -1194,42 +1171,42 @@ main() {
     cleanup
 
     echo
-    ok "All done."
-    echo -e "${YELLOW}Notes:${NC}"
-    echo -e "  - Log file: ${LOG_FILE}"
-    echo -e "  - Mirror switched to: ${CA_MIRROR}"
-    echo -e "  - Timezone: ${TIMEZONE}"
+    ok "All done. / 全部完成。"
+    echo -e "${YELLOW}Notes / 说明:${NC}"
+    echo -e "  - Log file / 日志文件: ${LOG_FILE}"
+    echo -e "  - Mirror switched to / 软件源已切换为: ${CA_MIRROR}"
+    echo -e "  - Timezone / 时区: ${TIMEZONE}"
     if [[ "$CONFIGURE_CHINESE_SUPPORT" == "yes" ]]; then
-        echo -e "  - Chinese support: language packs/fonts installed (system locale unchanged)"
+        echo -e "  - Chinese support / 中文支持: language packs/fonts installed (system locale unchanged) / 已安装语言包和字体（未切换系统 locale）"
     fi
-    echo -e "  - SELinux: $( [[ "$DISABLE_SELINUX" == "yes" ]] && echo 'disabled (reboot required)' || echo 'unchanged' )"
+    echo -e "  - SELinux: $( [[ "$DISABLE_SELINUX" == "yes" ]] && echo 'disabled (reboot required) / 已禁用（需重启生效）' || echo 'unchanged / 未更改' )"
     if [[ "$ENABLE_SSHD" == "yes" ]]; then
-        echo -e "  - SSH: enabled on port ${SSH_PORT} (remote access ready)."
-        echo -e "  - Test SSH login now: ssh -p ${SSH_PORT} root@<server-ip>"
+        echo -e "  - SSH: enabled on port ${SSH_PORT} (remote access ready). / SSH 已启用，端口 ${SSH_PORT}。"
+        echo -e "  - Test SSH login now / 请测试 SSH 登录: ssh -p ${SSH_PORT} root@<server-ip>"
         if [[ "$SSH_PASSWORD_AUTH" == "yes" ]]; then
-            echo -e "  - Password auth is enabled. For better security, switch to key auth then set SSH_PASSWORD_AUTH=no."
+            echo -e "  - Password auth is enabled. For better security, switch to key auth then set SSH_PASSWORD_AUTH=no. / 密码登录已启用，建议改为密钥登录后关闭密码登录。"
         fi
     fi
     if [[ "$INSTALL_FAIL2BAN" == "yes" ]]; then
-        echo -e "  - fail2ban: enabled (sshd jail, port ${SSH_PORT})"
+        echo -e "  - fail2ban: enabled (sshd jail, port ${SSH_PORT}) / fail2ban 已启用（保护 SSH）。"
     fi
     if [[ "$INSTALL_DNF_AUTOMATIC" == "yes" ]]; then
-        echo -e "  - dnf-automatic: enabled (upgrade_type=${DNF_AUTOMATIC_UPGRADE_TYPE}, apply_updates=${DNF_AUTOMATIC_APPLY_UPDATES})"
+        echo -e "  - dnf-automatic: enabled (upgrade_type=${DNF_AUTOMATIC_UPGRADE_TYPE}, apply_updates=${DNF_AUTOMATIC_APPLY_UPDATES}) / 自动更新已启用。"
     fi
     if [[ "$CONFIGURE_JOURNALD" == "yes" ]]; then
-        echo -e "  - journald: limited (SystemMaxUse=${JOURNALD_SYSTEM_MAX_USE}, RuntimeMaxUse=${JOURNALD_RUNTIME_MAX_USE})"
+        echo -e "  - journald: limited (SystemMaxUse=${JOURNALD_SYSTEM_MAX_USE}, RuntimeMaxUse=${JOURNALD_RUNTIME_MAX_USE}) / journald 日志限制已配置。"
     fi
     if [[ "$ENABLE_KERNEL_UPGRADE" == "yes" ]]; then
-        echo -e "  - kernel: upgrade module executed (channel=${KERNEL_CHANNEL}, keep_limit=${KERNEL_KEEP_LIMIT}, reboot required to apply new kernel)"
+        echo -e "  - kernel: upgrade module executed (channel=${KERNEL_CHANNEL}, keep_limit=${KERNEL_KEEP_LIMIT}, reboot required) / 内核升级模块已执行（需重启生效）。"
     fi
     if [[ "$SSH_KEY_MODE" == "import" ]]; then
-        echo -e "  - SSH key: imported to /root/.ssh/authorized_keys"
+        echo -e "  - SSH key: imported to /root/.ssh/authorized_keys / SSH 公钥已导入。"
     elif [[ "$SSH_KEY_MODE" == "generate" ]]; then
-        echo -e "  - SSH key: generated"
-        echo -e "  - Private key: ${GENERATED_SSH_KEY_PRIVATE}"
-        echo -e "  - Public key : ${GENERATED_SSH_KEY_PUBLIC}"
+        echo -e "  - SSH key: generated / SSH 密钥已生成"
+        echo -e "  - Private key / 私钥: ${GENERATED_SSH_KEY_PRIVATE}"
+        echo -e "  - Public key / 公钥: ${GENERATED_SSH_KEY_PUBLIC}"
         echo -e "  - Authorized keys: /root/.ssh/authorized_keys"
-        echo -e "  - IMPORTANT: copy the private key to your local machine and keep it safe."
+        echo -e "  - IMPORTANT: copy the private key to your local machine and keep it safe. / 重要：请将私钥复制到本地妥善保存。"
     fi
 
     # 10) 按需重启
