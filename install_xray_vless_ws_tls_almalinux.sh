@@ -150,7 +150,8 @@ checkSELinux() {
 # 生成随机字母数字字符串（用于默认路径前缀）
 randomAlnum() {
     local len=${1:-12}
-    tr -dc 'a-zA-Z0-9' </dev/urandom | head -c "${len}"
+    # 避免 set -o pipefail 下 tr 被 SIGPIPE 中断导致脚本退出
+    (LC_ALL=C tr -dc 'a-zA-Z0-9' </dev/urandom || true) | head -c "${len}"
 }
 
 # 生成随机 WS 路径前缀
