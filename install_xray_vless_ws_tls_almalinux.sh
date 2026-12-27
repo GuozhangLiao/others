@@ -862,7 +862,7 @@ addUser() {
     showAccounts
 }
 
-# 删除用户（至少保留一个；按序号选择并确认）
+# 删除用户（至少保留一个；按序号多选并确认）
 removeUser() {
     loadMeta
     loadUsers
@@ -882,37 +882,70 @@ removeUser() {
         echoContent white "  [$((i+1))] ${name} (${uuid})"
     done
 
-    local index
-    read -r -p "请输入要删除的用户序号 / Enter user index to remove: " index
-    [[ "$index" =~ ^[0-9]+$ ]] || { echoContent red "无效序号 / Invalid index"; return 0; }
-    if (( index < 1 || index > count )); then
-        echoContent red "序号超出范围 / Index out of range"
+    local input
+    read -r -p "请输入要删除的用户序号(多个用英文逗号分隔) / Enter user indexes to remove (comma-separated): " input
+    input=${input// /}
+    [[ -n "${input}" ]] || { echoContent red "未输入序号 / No index entered"; return 0; }
+    [[ "${input}" =~ ^[0-9]+(,[0-9]+)*$ ]] || { echoContent red "输入格式无效，请使用逗号分隔的序号 / Invalid format, use comma-separated indexes"; return 0; }
+
+    local -a indexes=()
+    local -a seen=()
+    local idx
+    IFS=',' read -r -a rawIndexes <<< "${input}"
+    for idx in "${rawIndexes[@]}"; do
+        [[ -n "${idx}" ]] || continue
+        if (( idx < 1 || idx > count )); then
+            echoContent red "序号超出范围 / Index out of range: ${idx}"
+            return 0
+        fi
+        if [[ " ${seen[*]} " == *" ${idx} "* ]]; then
+            continue
+        fi
+        seen+=("${idx}")
+        indexes+=("$((idx-1))")
+    done
+
+    if (( ${#indexes[@]} == 0 )); then
+        echoContent red "未选择有效用户 / No valid users selected"
+        return 0
+    fi
+    if (( ${#indexes[@]} >= count )); then
+        echoContent red "至少保留一个用户，不能删除全部用户 / Must keep at least one user"
         return 0
     fi
 
+    echoContent yellow "将删除以下用户 / Users to delete:"
     local targetIndex targetName targetUUID
-    targetIndex=$((index-1))
-    targetName=$(jq -r ".[$targetIndex].name" "$USERS_DB")
-    targetUUID=$(jq -r ".[$targetIndex].uuid" "$USERS_DB")
+    local -a deletedNames=()
+    for targetIndex in "${indexes[@]}"; do
+        targetName=$(jq -r ".[$targetIndex].name" "$USERS_DB")
+        targetUUID=$(jq -r ".[$targetIndex].uuid" "$USERS_DB")
+        echoContent white "  [$((targetIndex+1))] ${targetName} (${targetUUID})"
+        deletedNames+=("${targetName}")
+    done
 
-    echoContent yellow "将删除用户 / User to delete: [${index}] ${targetName} (${targetUUID})"
     local confirm
-    read -r -p "确认删除该用户? [y/N]: " confirm
+    read -r -p "确认删除以上用户? [y/N]: " confirm
     if [[ "${confirm}" != "y" && "${confirm}" != "Y" ]]; then
         echoContent yellow "已取消删除 / Cancelled"
         return 0
     fi
 
+    local delJson
+    delJson=$(printf '%s\n' "${indexes[@]}" | jq -s 'map(tonumber)')
     local tmp
     tmp=$(mktemp)
-    jq --argjson idx "$targetIndex" 'del(.[$idx])' "$USERS_DB" >"$tmp"
+    jq --argjson del "$delJson" '[ . as $a | range(0;length) as $i | select(($del|index($i))|not) | $a[$i] ]' "$USERS_DB" >"$tmp"
     mv "$tmp" "$USERS_DB"
-    echoContent green " ---> 用户已删除 / User removed: ${targetName}"
+
     initXrayConfig
     systemctl restart xray >>"$LOG_FILE" 2>&1
-    showAccounts
-}
 
+    echoContent green " ---> 已删除用户 / Deleted users:"
+    for name in "${deletedNames[@]}"; do
+        echoContent white "  - ${name}"
+    done
+}
 # ---------- 更新 / 卸载 / Update & uninstall ----------
 # 更新 Xray 到最新稳定版
 updateXray() {
