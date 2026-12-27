@@ -836,13 +836,27 @@ addUser() {
     if jq -e --arg n "$name" '.[] | select(.name==$n)' "$USERS_DB" >/dev/null 2>&1; then
         die "用户名已存在 / User exists: $name"
     fi
-    local uuid
-    uuid=$(${XRAY_BIN} uuid 2>/dev/null || cat /proc/sys/kernel/random/uuid)
+
+    local inputUUID uuid
+    read -r -p "输入自定义 UUID(留空自动生成) / Custom UUID (empty=auto): " inputUUID
+    if [[ -z "${inputUUID}" ]]; then
+        uuid=$(${XRAY_BIN} uuid 2>/dev/null || cat /proc/sys/kernel/random/uuid)
+    else
+        if [[ ! "${inputUUID}" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+            die "UUID 格式无效 / Invalid UUID format: ${inputUUID}"
+        fi
+        if jq -e --arg u "${inputUUID}" '.[] | select(.uuid==$u)' "$USERS_DB" >/dev/null 2>&1; then
+            die "UUID 已存在 / UUID already exists: ${inputUUID}"
+        fi
+        uuid="${inputUUID}"
+    fi
+
     local tmp
     tmp=$(mktemp)
     jq --arg uuid "$uuid" --arg name "$name" '. + [{"uuid":$uuid,"name":$name}]' "$USERS_DB" >"$tmp"
     mv "$tmp" "$USERS_DB"
     echoContent green " ---> 用户已添加 / User added: ${name}"
+    echoContent white "     UUID: ${uuid}"
     initXrayConfig
     systemctl restart xray >>"$LOG_FILE" 2>&1
     showAccounts
