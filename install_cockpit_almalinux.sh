@@ -367,17 +367,117 @@ configure_cockpit_tls() {
     fi
 
     log "Found existing SSL certificate / 检测到现有 SSL 证书: ${cert_src}"
-    local target="/etc/cockpit/ws-certs.d/${domain_hint:-cockpit}.cert"
+    log "Matched key / 匹配私钥: ${key_src}"
+
+    # 读取/复制前校验（避免“检测到但漏复制/复制不完整”导致 cockpit 启动失败）
+    if [[ ! -r "$cert_src" || ! -r "$key_src" ]]; then
+        warn "Certificate or key is not readable; skip applying to Cockpit. / 证书或私钥不可读，跳过套用到 Cockpit。"
+        return 0
+    fi
+    if [[ ! -s "$cert_src" || ! -s "$key_src" ]]; then
+        warn "Certificate or key is empty; skip applying to Cockpit. / 证书或私钥为空，跳过套用到 Cockpit。"
+        return 0
+    fi
+    if command -v openssl >/dev/null 2>&1; then
+        local cert_pub key_pub
+        cert_pub="$(openssl x509 -in "$cert_src" -noout -pubkey 2>/dev/null | openssl sha256 2>/dev/null || true)"
+        key_pub="$(openssl pkey -in "$key_src" -pubout 2>/dev/null | openssl sha256 2>/dev/null || true)"
+        if [[ -z "$cert_pub" || -z "$key_pub" || "$cert_pub" != "$key_pub" ]]; then
+            warn "Certificate/key mismatch or unreadable by openssl; skip applying to Cockpit. / 证书与私钥不匹配或 openssl 无法读取，跳过套用到 Cockpit。"
+            warn "  cert: ${cert_src}"
+            warn "  key : ${key_src}"
+            return 0
+        fi
+    else
+        warn "openssl not found; skip cert/key pair validation. / 未找到 openssl，跳过证书/私钥配对校验。"
+    fi
+
+    local cert_group="cockpit-ws"
+    if ! getent group cockpit-ws >/dev/null 2>&1; then
+        # 兼容少见环境：无 cockpit-ws 组时回退 root，并使用 600 避免私钥泄露
+        cert_group="root"
+        warn "Group cockpit-ws not found; will use root:root 600 for Cockpit cert. / 未找到 cockpit-ws 组，将使用 root:root 600（兼容模式）。"
+    fi
+
+    local ts target tmp_target backup_dir
+    ts="$(date +%Y%m%d_%H%M%S)"
+    target="/etc/cockpit/ws-certs.d/${domain_hint:-cockpit}.cert"
+    tmp_target="$(mktemp /tmp/cockpit-cert.XXXXXX)"
+    backup_dir="/etc/cockpit/ws-certs.d/backup_${ts}"
+    mkdir -p "$backup_dir"
+
+    # 备份现有证书文件，避免 Cockpit 按文件名选中旧/坏证书
+    local f
+    for f in /etc/cockpit/ws-certs.d/*.cert /etc/cockpit/ws-certs.d/*.crt; do
+        [[ -e "$f" ]] || continue
+        cp -a "$f" "$backup_dir/" 2>/dev/null || true
+        rm -f "$f" 2>/dev/null || true
+    done
+
     # Cockpit 要求：私钥 + 证书链放在同一个文件（.cert/.crt），并放在 /etc/cockpit/ws-certs.d/
     umask 077
-    cat "$key_src" "$cert_src" > "$target"
-    chmod 640 "$target"
-    chown root:cockpit-ws "$target" 2>/dev/null || chown root:root "$target" 2>/dev/null || true
+    if ! cat "$key_src" "$cert_src" > "$tmp_target"; then
+        rm -f "$tmp_target"
+        # 恢复旧证书
+        for f in "$backup_dir"/*.cert "$backup_dir"/*.crt; do
+            [[ -e "$f" ]] || continue
+            cp -a "$f" /etc/cockpit/ws-certs.d/ 2>/dev/null || true
+        done
+        warn "Failed to build Cockpit certificate file; restored previous certs. / 组合 Cockpit 证书文件失败，已恢复旧证书。"
+        return 0
+    fi
+
+    # 校验合并后的文件确实包含私钥与证书（防止漏复制）
+    if ! grep -q "BEGIN .*PRIVATE KEY" "$tmp_target" || ! grep -q "BEGIN CERTIFICATE" "$tmp_target"; then
+        rm -f "$tmp_target"
+        for f in "$backup_dir"/*.cert "$backup_dir"/*.crt; do
+            [[ -e "$f" ]] || continue
+            cp -a "$f" /etc/cockpit/ws-certs.d/ 2>/dev/null || true
+        done
+        warn "Combined cert file is incomplete (missing key/cert); restored previous certs. / 合并后的证书文件不完整（缺少私钥或证书），已恢复旧证书。"
+        return 0
+    fi
+
+    install -m 0640 -o root -g "$cert_group" "$tmp_target" "$target" 2>/dev/null || {
+        cp -a "$tmp_target" "$target"
+        chown root:"$cert_group" "$target" 2>/dev/null || chown root:root "$target" 2>/dev/null || true
+        if [[ "$cert_group" == "cockpit-ws" ]]; then
+            chmod 640 "$target"
+        else
+            chmod 600 "$target"
+        fi
+    }
+    rm -f "$tmp_target"
+
+    # 确认目标文件落盘且非空
+    if [[ ! -s "$target" ]]; then
+        for f in "$backup_dir"/*.cert "$backup_dir"/*.crt; do
+            [[ -e "$f" ]] || continue
+            cp -a "$f" /etc/cockpit/ws-certs.d/ 2>/dev/null || true
+        done
+        warn "Cockpit certificate copy failed (target missing/empty); restored previous certs. / Cockpit 证书复制失败（目标文件缺失/为空），已恢复旧证书。"
+        return 0
+    fi
+
     ok "Installed certificate for Cockpit / 已为 Cockpit 配置证书: $target"
 
-    # 重启 cockpit 使证书生效
-    run systemctl restart cockpit.socket
-    run systemctl restart cockpit 2>/dev/null || true
+    # 重启 cockpit 使证书生效，并验证服务状态；失败则回滚，避免“证书检测到了但服务起不来”
+    systemctl restart cockpit.socket 2>/dev/null || true
+    if ! systemctl restart cockpit 2>/dev/null; then
+        warn "Cockpit failed to start with the detected certificate; rolling back. / 使用检测到的证书后 Cockpit 启动失败，正在回滚。"
+        rm -f "$target"
+        for f in "$backup_dir"/*.cert "$backup_dir"/*.crt; do
+            [[ -e "$f" ]] || continue
+            cp -a "$f" /etc/cockpit/ws-certs.d/ 2>/dev/null || true
+        done
+        systemctl restart cockpit.socket 2>/dev/null || true
+        systemctl restart cockpit 2>/dev/null || true
+        warn "Rolled back to previous Cockpit certificates. Please check cert format/permissions. / 已回滚到原 Cockpit 证书，请检查证书格式/权限。"
+        warn "  cert: ${cert_src}"
+        warn "  key : ${key_src}"
+        return 0
+    fi
+
     ok "Cockpit restarted to apply certificate / 已重启 Cockpit 以应用证书。"
 }
 

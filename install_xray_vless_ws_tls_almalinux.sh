@@ -862,7 +862,7 @@ addUser() {
     showAccounts
 }
 
-# 删除用户（至少保留一个）
+# 删除用户（至少保留一个；按序号选择并确认）
 removeUser() {
     loadMeta
     loadUsers
@@ -870,19 +870,44 @@ removeUser() {
     local count
     count=$(jq 'length' "$USERS_DB")
     if [[ "$count" -le 1 ]]; then
-        die "至少保留一个用户 / At least one user must remain"
+        echoContent red "当前仅有 ${count} 个用户，不能执行删除操作 / Only ${count} user exists, cannot delete."
+        return 0
     fi
+
     echoContent yellow "现有用户 / Existing users:"
-    jq -r '.[].name' "$USERS_DB" | nl -ba
-    read -r -p "输入要删除的用户名 / Enter user name to remove: " name
-    if ! jq -e --arg n "$name" '.[] | select(.name==$n)' "$USERS_DB" >/dev/null 2>&1; then
-        die "用户不存在 / User not found: $name"
+    local i name uuid
+    for ((i=0; i<count; i++)); do
+        name=$(jq -r ".[$i].name" "$USERS_DB")
+        uuid=$(jq -r ".[$i].uuid" "$USERS_DB")
+        echoContent white "  [$((i+1))] ${name} (${uuid})"
+    done
+
+    local index
+    read -r -p "请输入要删除的用户序号 / Enter user index to remove: " index
+    [[ "$index" =~ ^[0-9]+$ ]] || { echoContent red "无效序号 / Invalid index"; return 0; }
+    if (( index < 1 || index > count )); then
+        echoContent red "序号超出范围 / Index out of range"
+        return 0
     fi
+
+    local targetIndex targetName targetUUID
+    targetIndex=$((index-1))
+    targetName=$(jq -r ".[$targetIndex].name" "$USERS_DB")
+    targetUUID=$(jq -r ".[$targetIndex].uuid" "$USERS_DB")
+
+    echoContent yellow "将删除用户 / User to delete: [${index}] ${targetName} (${targetUUID})"
+    local confirm
+    read -r -p "确认删除该用户? [y/N]: " confirm
+    if [[ "${confirm}" != "y" && "${confirm}" != "Y" ]]; then
+        echoContent yellow "已取消删除 / Cancelled"
+        return 0
+    fi
+
     local tmp
     tmp=$(mktemp)
-    jq --arg n "$name" '[.[] | select(.name != $n)]' "$USERS_DB" >"$tmp"
+    jq --argjson idx "$targetIndex" 'del(.[$idx])' "$USERS_DB" >"$tmp"
     mv "$tmp" "$USERS_DB"
-    echoContent green " ---> 用户已删除 / User removed: ${name}"
+    echoContent green " ---> 用户已删除 / User removed: ${targetName}"
     initXrayConfig
     systemctl restart xray >>"$LOG_FILE" 2>&1
     showAccounts
