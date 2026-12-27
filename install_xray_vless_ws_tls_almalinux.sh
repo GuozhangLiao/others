@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # ============================================================
-# Xray VLESS+WS+TLS 一键脚本（AlmaLinux 8/9/10）
+# Xray VLESS+WS+TLS 一键脚本（Rocky/Alma/CentOS Stream/RHEL 8/9/10）
 # 说明：蒸馏自 mack-a/v2ray-agent install.sh，保留 Xray(VLESS+WS+TLS) 主流程与 BBR/DD 模块。
 #       并扩展可选 LNMP/WordPress 。
 #
 # 【支持系统】
-# - AlmaLinux / RHEL 系 8/9/10（x86_64 / aarch64）
+# - Rocky Linux / AlmaLinux / CentOS Stream / RHEL 8/9/10（x86_64 / aarch64）
 #
 # 【核心架构（Xray 模式）】
 # - Xray 监听 443（VLESS TCP TLS Vision 前置入站）
@@ -104,7 +104,7 @@ checkRoot() {
     fi
 }
 
-# 检查系统类型与架构（仅支持 AlmaLinux/RHEL 系 8/9/10）
+# 检查系统类型与架构（支持 Rocky/Alma/CentOS Stream/RHEL 8/9/10）
 checkSystem() {
     if [[ -f /etc/os-release ]]; then
         # shellcheck disable=SC1091
@@ -114,12 +114,12 @@ checkSystem() {
     if echo " ${id} ${idLike} " | grep -qiE 'rhel|fedora|centos|almalinux|rocky'; then
         release="centos"
     else
-        die "本脚本仅支持 AlmaLinux/RHEL 系列 (8/9/10)。Detected: ${id:-unknown}"
+        die "本脚本仅支持 Rocky/Alma/CentOS Stream/RHEL 8/9/10。Detected: ${id:-unknown}"
     fi
     centosVersion=$(rpm -E %rhel 2>/dev/null || echo "${ver%%.*}")
     case "${centosVersion}" in
         8|9|10) ;;
-        *) echoContent yellow "警告: 未在 AlmaLinux ${centosVersion} 上充分测试，继续尝试 / Warning: untested version, continue anyway." ;;
+        *) echoContent yellow "警告: 未在 ${PRETTY_NAME:-$id $ver} (EL ${centosVersion}) 上充分测试，继续尝试 / Warning: untested version, continue anyway." ;;
     esac
 
     local arch
@@ -1821,7 +1821,7 @@ hardenBasics() {
         cat >/etc/fail2ban/jail.d/sshd.local <<'EOF'
 [sshd]
 enabled = true
-maxretry = 5
+maxretry = 3
 findtime = 10m
 bantime = 1h
 EOF
@@ -2104,7 +2104,7 @@ enabled = true
 port = ftp,ftp-data,ftps,ftps-data
 filter = vsftpd
 logpath = /var/log/vsftpd.log
-maxretry = 5
+maxretry = 3
 findtime = 10m
 bantime = 1h
 EOF
@@ -2203,7 +2203,7 @@ menu() {
     loadMeta
 
     echoContent skyBlue "\n============================================================"
-    echoContent green "  Xray VLESS+WS+TLS 一键脚本 (AlmaLinux 8/9/10)"
+    echoContent green "  Xray VLESS+WS+TLS 一键脚本 (Rocky/Alma/CentOS Stream/RHEL 8/9/10)"
     echoContent green "  Xray VLESS+WS+TLS installer (distilled from v2ray-agent)"
     echoContent skyBlue "============================================================"
     echoContent white "  [01]. 安装 Xray (VLESS+WS+TLS) / Install Xray"

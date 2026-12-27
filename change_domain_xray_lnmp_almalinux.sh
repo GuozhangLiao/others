@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================
-# 域名更换 / 证书重签 一键脚本（AlmaLinux 8/9/10）
+# 域名更换 / 证书重签 一键脚本（Rocky/Alma/CentOS Stream/RHEL 8/9/10）
 # 适用：已使用 install_xray_vless_ws_tls_almalinux.sh 完成安装后，
 #       仅更换域名并重新申请/安装 TLS 证书（保持原有配置不变）。
 #
@@ -95,6 +95,7 @@ checkRoot() {
     [[ "$(id -u)" -eq 0 ]] || die "请使用 root 运行 / Please run as root"
 }
 
+# 检查系统类型与架构（支持 Rocky/Alma/CentOS Stream/RHEL 8/9/10）
 checkSystem() {
     if [[ -f /etc/os-release ]]; then
         # shellcheck disable=SC1091
@@ -104,12 +105,12 @@ checkSystem() {
     if echo " ${id} ${idLike} " | grep -qiE 'rhel|fedora|centos|almalinux|rocky'; then
         release="centos"
     else
-        die "本脚本仅支持 AlmaLinux/RHEL 系列 (8/9/10)。Detected: ${id:-unknown}"
+        die "本脚本仅支持 Rocky/Alma/CentOS Stream/RHEL 8/9/10。Detected: ${id:-unknown}"
     fi
     centosVersion=$(rpm -E %rhel 2>/dev/null || echo "${ver%%.*}")
     case "${centosVersion}" in
         8|9|10) ;;
-        *) echoContent yellow "警告: 未在 AlmaLinux ${centosVersion} 上充分测试，继续尝试。" ;;
+        *) echoContent yellow "警告: 未在 ${PRETTY_NAME:-$id $ver} (EL ${centosVersion}) 上充分测试，继续尝试。" ;;
     esac
 }
 

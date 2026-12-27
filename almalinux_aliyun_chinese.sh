@@ -1,13 +1,14 @@
 #!/bin/bash
 # ==============================================================================
-# AlmaLinux 阿里云源 + 中文支持配置脚本
+# RHEL 系（AlmaLinux 优先）阿里云/中文支持配置脚本
 # ------------------------------------------------------------------------------
 # 功能:
 #   1) 将 AlmaLinux 官方软件源切换为阿里云镜像
 #   2) 安装中文语言包与常用中文字体/字库
 #   3) 设置系统 locale 为 zh_CN.UTF-8，使命令行支持中文显示
 #
-# 适用系统: AlmaLinux 8 / 9 / 10 (x86_64)
+# 适用系统: Rocky Linux / AlmaLinux / CentOS Stream / RHEL 8 / 9 / 10 (x86_64)
+# 说明: “切换 AlmaLinux 阿里云镜像源”步骤仅在 AlmaLinux 上执行，其他发行版自动跳过
 # 建议以 root 身份运行
 # ==============================================================================
 
@@ -63,22 +64,26 @@ require_root() {
 }
 
 check_os() {
-    [[ -f /etc/os-release ]] || die "未找到 /etc/os-release，仅支持 AlmaLinux。"
+    [[ -f /etc/os-release ]] || die "未找到 /etc/os-release，仅支持 RHEL 系系统。"
     # shellcheck disable=SC1091
     . /etc/os-release
     local id="${ID:-}"
+    local id_like="${ID_LIKE:-}"
     local ver="${VERSION_ID:-}"
     local major="${ver%%.*}"
 
-    [[ "$id" == "almalinux" ]] || die "不支持的系统: ${PRETTY_NAME:-$id}。本脚本仅支持 AlmaLinux 8/9/10。"
-
-    if [[ "$major" != "8" && "$major" != "9" && "$major" != "10" ]]; then
-        warn "检测到 AlmaLinux ${ver}，脚本按 8/9/10 测试；将继续尝试。"
+    if ! echo " ${id} ${id_like} " | grep -qiE 'rhel|fedora|centos|rocky|almalinux'; then
+        die "不支持的系统: ${PRETTY_NAME:-$id}。本脚本支持 Rocky/Alma/CentOS Stream/RHEL 8/9/10。"
     fi
 
+    if [[ "$major" != "8" && "$major" != "9" && "$major" != "10" ]]; then
+        warn "检测到 ${PRETTY_NAME:-$id $ver}，脚本按 8/9/10 测试，将继续尝试。"
+    fi
+
+    OS_ID="$id"
     OS_MAJOR="$major"
     OS_VERSION="$ver"
-    ok "检测到系统: ${PRETTY_NAME:-AlmaLinux $ver} (major=${OS_MAJOR})"
+    ok "检测到系统: ${PRETTY_NAME:-$id $ver} (major=${OS_MAJOR})"
 }
 
 backup_file() {
@@ -93,6 +98,11 @@ backup_file() {
 # 切换为阿里云镜像源
 # =========================
 switch_to_aliyun_mirror() {
+    # 仅 AlmaLinux 执行 AlmaLinux 镜像源替换（其他 RHEL 系发行版跳过此步，避免误改仓库）
+    if [[ "${OS_ID:-}" != "almalinux" ]]; then
+        warn "镜像源切换仅适配 AlmaLinux，当前系统 ${PRETTY_NAME:-${OS_ID:-unknown}} 跳过此步骤。"
+        return 0
+    fi
     log "开始切换 AlmaLinux 软件源为阿里云镜像: ${ALIYUN_MIRROR}"
 
     shopt -s nullglob

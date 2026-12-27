@@ -1,14 +1,17 @@
 #!/bin/bash
 # ==============================================================================
-# AlmaLinux Cockpit 一键安装配置脚本
+# RHEL 系 Cockpit 一键安装配置脚本（Rocky/Alma/CentOS Stream/RHEL）
 # ------------------------------------------------------------------------------
 # 功能:
 #   1) 安装 Cockpit 及常用插件
 #   2) 启用并启动 cockpit.socket
 #   3) 配置 firewalld 放行 Cockpit 服务（如已启用 firewalld）
-#   4) 安装完成后可直接通过浏览器访问
+#   4) 检测 fail2ban，若已安装则自动添加 Cockpit 防爆破保护配置
+#   5) 创建 Cockpit 管理用户（可选，普通用户权限，不授予服务器管理权限）
+#   6) 检测已有 SSL 证书并自动套用到 Cockpit
+#   7) 安装完成后可直接通过浏览器访问
 #
-# 适用系统: AlmaLinux 8 / 9 / 10 (x86_64)
+# 适用系统: Rocky Linux / AlmaLinux / CentOS Stream / RHEL 8 / 9 / 10 (x86_64)
 # 建议以 root 身份运行
 # ==============================================================================
 
@@ -34,6 +37,8 @@ echo "[INFO] Log file / 日志文件: $LOG_FILE"
 INSTALL_COCKPIT_PLUGINS="${INSTALL_COCKPIT_PLUGINS:-yes}"  # yes/no
 # Cockpit 端口（默认 9090；一般无需修改）
 COCKPIT_PORT="${COCKPIT_PORT:-9090}"
+# 创建的 Cockpit 管理用户名（脚本运行时设置）
+COCKPIT_CREATED_USER=""
 
 # =========================
 # 颜色与日志
@@ -59,22 +64,25 @@ require_root() {
 }
 
 check_os() {
-    [[ -f /etc/os-release ]] || die "/etc/os-release not found. This script supports AlmaLinux only. / 未找到 /etc/os-release，仅支持 AlmaLinux。"
+    [[ -f /etc/os-release ]] || die "/etc/os-release not found. This script supports RHEL-family systems only. / 未找到 /etc/os-release，仅支持 RHEL 系系统。"
     # shellcheck disable=SC1091
     . /etc/os-release
     local id="${ID:-}"
+    local id_like="${ID_LIKE:-}"
     local ver="${VERSION_ID:-}"
     local major="${ver%%.*}"
 
-    [[ "$id" == "almalinux" ]] || die "Unsupported OS: ${PRETTY_NAME:-$id}. This script is for AlmaLinux 8/9/10. / 不支持的系统，仅支持 AlmaLinux 8/9/10。"
+    if ! echo " ${id} ${id_like} " | grep -qiE 'rhel|fedora|centos|rocky|almalinux'; then
+        die "Unsupported OS: ${PRETTY_NAME:-$id}. This script supports Rocky/Alma/CentOS Stream/RHEL 8/9/10. / 不支持的系统，仅支持 Rocky/Alma/CentOS Stream/RHEL 8/9/10。"
+    fi
 
     if [[ "$major" != "8" && "$major" != "9" && "$major" != "10" ]]; then
-        warn "Detected AlmaLinux ${ver}. Script is tested for 8/9/10; continuing cautiously. / 检测到 AlmaLinux ${ver}，脚本按 8/9/10 测试，将继续尝试。"
+        warn "Detected ${PRETTY_NAME:-$id $ver}. Script is tested for 8/9/10; continuing cautiously. / 检测到 ${PRETTY_NAME:-$id $ver}，脚本按 8/9/10 测试，将继续尝试。"
     fi
 
     OS_MAJOR="$major"
     OS_VERSION="$ver"
-    ok "Detected system / 检测到系统: ${PRETTY_NAME:-AlmaLinux $ver} (major=${OS_MAJOR})"
+    ok "Detected system / 检测到系统: ${PRETTY_NAME:-$id $ver} (major=${OS_MAJOR})"
 }
 
 # =========================
@@ -260,6 +268,184 @@ configure_firewall_for_cockpit() {
     ok "Firewalld reloaded. / 防火墙规则已重载。"
 }
 
+# =========================
+# Cockpit 管理用户（可选：普通用户，无 sudo/wheel，不得管理服务器）
+# =========================
+create_cockpit_user() {
+    log "Cockpit management user setup... / 配置 Cockpit 管理用户..."
+
+    local username=""
+    local yn=""
+    read -r -p "是否创建 Cockpit 管理用户? [y/N]: " yn
+    if [[ "${yn}" != "y" && "${yn}" != "Y" ]]; then
+        log "Skipped Cockpit user creation. / 已跳过创建 Cockpit 管理用户。"
+        return 0
+    fi
+
+    read -r -p "请输入 Cockpit 用户名 [cockpitadmin]: " username
+    username="${username:-cockpitadmin}"
+    [[ "$username" =~ ^[A-Za-z_][A-Za-z0-9_-]{0,31}$ ]] || die "Invalid username / 用户名无效（仅允许字母/数字/下划线，且以字母或下划线开头）: ${username}"
+
+    if id "$username" >/dev/null 2>&1; then
+        ok "User already exists / 用户已存在: ${username}"
+    else
+        # 创建普通用户（不加入 wheel/sudo），仅用于 Cockpit 登录，不授予服务器管理权限
+        run useradd -m -s /bin/bash "$username"
+        ok "User created / 已创建用户: ${username}"
+    fi
+
+    # 确保不在 wheel 组（避免获得服务器管理/sudo 权限）
+    if id -nG "$username" | grep -qw wheel; then
+        run gpasswd -d "$username" wheel || true
+        warn "Removed ${username} from wheel to prevent server admin access / 已将 ${username} 从 wheel 移除，避免服务器管理权限。"
+    fi
+
+    echo "请为 ${username} 设置密码（用于 Cockpit Web 登录） / Set password for ${username} (for Cockpit Web login):"
+    passwd "$username" || die "Failed to set password / 设置密码失败"
+
+    # 说明：不加入 wheel，不授予 sudo；Cockpit 中仅为普通用户权限，不得管理服务器
+    ok "Cockpit user ready (no wheel/sudo, no server admin permission) / Cockpit 用户已就绪（无 wheel/sudo，无服务器管理权限）: ${username}"
+    COCKPIT_CREATED_USER="$username"
+}
+
+# =========================
+# SSL 证书（可选：检测已有证书并套用到 Cockpit）
+# =========================
+configure_cockpit_tls() {
+    log "Checking existing SSL certificates for Cockpit... / 正在检测可用于 Cockpit 的现有 SSL 证书..."
+    run mkdir -p /etc/cockpit/ws-certs.d
+
+    local cert_src="" key_src="" domain_hint=""
+
+    # 1) 项目脚本常见路径：/etc/xray/tls/<domain>.crt/.key
+    if [[ -d /etc/xray/tls ]]; then
+        local c k
+        for c in /etc/xray/tls/*.crt; do
+            [[ -f "$c" ]] || continue
+            k="${c%.crt}.key"
+            if [[ -s "$c" && -s "$k" ]]; then
+                cert_src="$c"
+                key_src="$k"
+                domain_hint="$(basename "$c" .crt)"
+                break
+            fi
+        done
+    fi
+
+    # 2) acme.sh ecc 证书（~/.acme.sh/<domain>_ecc）
+    if [[ -z "$cert_src" && -d "$HOME/.acme.sh" ]]; then
+        local d dom
+        for d in "$HOME"/.acme.sh/*_ecc; do
+            [[ -d "$d" ]] || continue
+            dom="$(basename "$d" _ecc)"
+            if [[ -s "$d/fullchain.cer" && -s "$d/${dom}.key" ]]; then
+                cert_src="$d/fullchain.cer"
+                key_src="$d/${dom}.key"
+                domain_hint="$dom"
+                break
+            fi
+        done
+    fi
+
+    # 3) Let's Encrypt 证书（/etc/letsencrypt/live/<domain>）
+    if [[ -z "$cert_src" && -d /etc/letsencrypt/live ]]; then
+        local d
+        for d in /etc/letsencrypt/live/*; do
+            [[ -d "$d" ]] || continue
+            if [[ -s "$d/fullchain.pem" && -s "$d/privkey.pem" ]]; then
+                cert_src="$d/fullchain.pem"
+                key_src="$d/privkey.pem"
+                domain_hint="$(basename "$d")"
+                break
+            fi
+        done
+    fi
+
+    if [[ -z "$cert_src" ]]; then
+        log "No existing SSL certificate found, keeping Cockpit self-signed certificate. / 未检测到现有 SSL 证书，保持 Cockpit 默认自签名证书。"
+        return 0
+    fi
+
+    log "Found existing SSL certificate / 检测到现有 SSL 证书: ${cert_src}"
+    local target="/etc/cockpit/ws-certs.d/${domain_hint:-cockpit}.cert"
+    # Cockpit 要求：私钥 + 证书链放在同一个文件（.cert/.crt），并放在 /etc/cockpit/ws-certs.d/
+    umask 077
+    cat "$key_src" "$cert_src" > "$target"
+    chmod 640 "$target"
+    chown root:cockpit-ws "$target" 2>/dev/null || chown root:root "$target" 2>/dev/null || true
+    ok "Installed certificate for Cockpit / 已为 Cockpit 配置证书: $target"
+
+    # 重启 cockpit 使证书生效
+    run systemctl restart cockpit.socket
+    run systemctl restart cockpit 2>/dev/null || true
+    ok "Cockpit restarted to apply certificate / 已重启 Cockpit 以应用证书。"
+}
+
+# =========================
+# fail2ban 防护（可选：仅在已安装 fail2ban 时配置）
+# =========================
+configure_fail2ban_for_cockpit() {
+    # 仅当系统已安装 fail2ban 时配置（按需求：已安装才加保护）
+    if ! command -v fail2ban-client >/dev/null 2>&1; then
+        log "fail2ban not detected, skipping Cockpit fail2ban protection. / 未检测到 fail2ban，跳过 Cockpit 防护配置。"
+        return 0
+    fi
+
+    log "fail2ban detected. Configuring Cockpit protection... / 检测到 fail2ban，正在配置 Cockpit 防爆破保护..."
+
+    # 自定义 filter（匹配 /var/log/secure 中 cockpit PAM 认证失败）
+    # 说明：AlmaLinux/RHEL 下 Cockpit 登录失败通常会记录为 pam_unix(cockpit:auth) authentication failure
+    local filter_file="/etc/fail2ban/filter.d/cockpit.conf"
+    if [[ ! -f "$filter_file" ]]; then
+        cat > "$filter_file" <<'EOF'
+# Fail2Ban filter for Cockpit Web Console (AlmaLinux/RHEL)
+# Matches PAM authentication failures from cockpit-session in /var/log/secure
+[Definition]
+failregex = ^.*pam_unix\(cockpit:auth\):\s+authentication failure;.*\brhost=<HOST>\b
+            ^.*pam_unix\(cockpit:auth\):\s+check pass; user unknown.*\brhost=<HOST>\b
+ignoreregex =
+EOF
+        ok "Created fail2ban filter / 已创建 fail2ban 过滤器: $filter_file"
+    else
+        ok "fail2ban filter already exists, keeping current file / 过滤器已存在，保留现有文件: $filter_file"
+    fi
+
+    # jail 配置（使用 jail.d，避免修改主配置）
+    local jail_file="/etc/fail2ban/jail.d/cockpit.local"
+    cat > "$jail_file" <<EOF
+[cockpit]
+enabled = true
+port = ${COCKPIT_PORT}
+filter = cockpit
+logpath = /var/log/secure
+backend = auto
+maxretry = 3
+findtime = 10m
+bantime = 1h
+EOF
+    ok "Wrote fail2ban jail config / 已写入 fail2ban jail 配置: $jail_file (port=${COCKPIT_PORT})"
+
+    # 确保 fail2ban 可读取/重载配置
+    if systemctl is-active --quiet fail2ban; then
+        if fail2ban-client reload >/dev/null 2>&1; then
+            ok "fail2ban reloaded / fail2ban 已重载配置。"
+        else
+            run systemctl restart fail2ban
+            ok "fail2ban restarted / fail2ban 已重启。"
+        fi
+    else
+        warn "fail2ban is installed but not running. Starting and enabling... / fail2ban 已安装但未运行，正在启动并启用..."
+        run systemctl enable --now fail2ban
+    fi
+
+    # 显示 cockpit jail 状态（非致命）
+    if command -v fail2ban-client >/dev/null 2>&1; then
+        fail2ban-client status cockpit 2>/dev/null | sed 's/^/[INFO] fail2ban: /' || warn "Could not query cockpit jail status now; please check manually: fail2ban-client status cockpit"
+    fi
+
+    ok "Cockpit fail2ban protection configured / Cockpit fail2ban 防护已配置。"
+}
+
 print_result() {
     local ip
     ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
@@ -270,14 +456,28 @@ print_result() {
     echo -e "${YELLOW}Access / 访问方式:${NC}"
     echo -e "  - URL: https://${ip}:${COCKPIT_PORT}"
     echo -e "  - Local / 本机: https://localhost:${COCKPIT_PORT}"
-    echo -e "  - Login / 登录: use a system user (e.g. root or sudo user) / 使用系统用户登录（如 root 或 sudo 用户）"
+    if [[ -n "${COCKPIT_CREATED_USER}" ]]; then
+        echo -e "  - Login / 登录: ${COCKPIT_CREATED_USER}（普通用户，无 sudo/wheel，无服务器管理权限）"
+    else
+        echo -e "  - Login / 登录: use a system user (e.g. root or sudo user) / 使用系统用户登录（如 root 或 sudo 用户）"
+    fi
     echo
     echo -e "${YELLOW}Notes / 说明:${NC}"
     echo -e "  - Service / 服务: cockpit.socket (enabled and started / 已启用并启动)"
     echo -e "  - Firewall / 防火墙: cockpit service/port allowed (if firewalld active) / 已放行（若 firewalld 在运行）"
+    if command -v fail2ban-client >/dev/null 2>&1; then
+        echo -e "  - fail2ban: Cockpit jail configured (if fail2ban installed) / 已检测到 fail2ban 并配置 Cockpit 防护"
+    else
+        echo -e "  - fail2ban: not detected, skipped / 未检测到 fail2ban，已跳过"
+    fi
+    if ls /etc/cockpit/ws-certs.d/*.cert >/dev/null 2>&1 || ls /etc/cockpit/ws-certs.d/*.crt >/dev/null 2>&1; then
+        echo -e "  - TLS: existing certificate applied (if detected) / 已检测并套用现有证书（如存在）"
+    else
+        echo -e "  - TLS: using Cockpit default self-signed certificate / 使用 Cockpit 默认自签名证书"
+    fi
     echo -e "  - Log file / 日志文件: ${LOG_FILE}"
     if [[ "${OS_MAJOR:-}" == "8" ]]; then
-        echo -e "  - AlmaLinux 8 note / 提示: if browser shows cert warning, you can proceed or configure a trusted certificate. / 浏览器证书告警可先继续访问或后续配置可信证书。"
+        echo -e "  - EL8 note / 提示: if browser shows cert warning, you can proceed or configure a trusted certificate. / 浏览器证书告警可先继续访问或后续配置可信证书。"
     fi
 }
 
@@ -287,8 +487,8 @@ print_result() {
 main() {
     echo
     echo "============================================================"
-    echo " AlmaLinux Cockpit One-Click Install Script (8/9/10)"
-    echo " AlmaLinux Cockpit 一键安装配置脚本 (8/9/10)"
+    echo " RHEL-family Cockpit One-Click Install Script (8/9/10)"
+    echo " Rocky/Alma/CentOS Stream/RHEL Cockpit 一键安装配置脚本 (8/9/10)"
     echo "============================================================"
     echo
 
@@ -305,6 +505,9 @@ main() {
     configure_cockpit_port "$COCKPIT_PORT"
     enable_cockpit_service
     configure_firewall_for_cockpit
+    configure_fail2ban_for_cockpit
+    create_cockpit_user
+    configure_cockpit_tls
     print_result
 }
 

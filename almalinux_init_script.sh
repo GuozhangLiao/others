@@ -1,9 +1,10 @@
 #!/bin/bash
 # ==============================================================================
-# AlmaLinux 初始化脚本（美国加州节点）
+# RHEL 系初始化脚本（Rocky/Alma/CentOS Stream/RHEL 8/9/10）
 # ------------------------------------------------------------------------------
 # 参考: centos_oneclick_script.sh by Aliao (https://github.com/vod-ka/centos7_init_script)
-# 适用系统: AlmaLinux 8 / 9 / 10 (x86_64)
+# 适用系统: Rocky Linux / AlmaLinux / CentOS Stream / RHEL 8 / 9 / 10 (x86_64)
+# 说明: “切换 AlmaLinux CA 镜像源”步骤仅在 AlmaLinux 上执行，其他发行版自动跳过
 #
 # 功能概览:
 #   1) 将 AlmaLinux 软件源切换到美国加州（Fremont, CA）镜像，提高本地更新速度
@@ -203,31 +204,32 @@ require_root() {
 # 检查操作系统是否为 AlmaLinux 8/9/10
 check_os() {
     if [[ ! -f /etc/os-release ]]; then
-        die "/etc/os-release not found. This script supports AlmaLinux only. / 未找到 /etc/os-release，仅支持 AlmaLinux。"
+        die "/etc/os-release not found. This script supports RHEL-family systems only. / 未找到 /etc/os-release，仅支持 RHEL 系系统。"
     fi
 
     # 读取系统信息（ID/VERSION_ID/PRETTY_NAME 等）
     # shellcheck disable=SC1091
     . /etc/os-release
     local id="${ID:-}"
+    local id_like="${ID_LIKE:-}"
     local ver="${VERSION_ID:-}"
-    local major="${ver%%.*}"   # 取主版本号：9.4 -> 9
+    local major="${ver%%.*}"   # 取主版本号，9.4 -> 9
 
-    # 仅支持 AlmaLinux
-    if [[ "$id" != "almalinux" ]]; then
-        die "Unsupported OS: ${PRETTY_NAME:-$id}. This script is for AlmaLinux 8/9/10. / 不支持的系统，仅支持 AlmaLinux 8/9/10。"
+    # 支持 Rocky/Alma/CentOS Stream/RHEL 8/9/10
+    if ! echo " ${id} ${id_like} " | grep -qiE 'rhel|fedora|centos|rocky|almalinux'; then
+        die "Unsupported OS: ${PRETTY_NAME:-$id}. This script supports Rocky/Alma/CentOS Stream/RHEL 8/9/10. / 不支持的系统，仅支持 Rocky/Alma/CentOS Stream/RHEL 8/9/10。"
     fi
 
-    # 非 8/9/10 给出警告但允许继续（方便未来版本调试）
+    # 除 8/9/10 外给出警告但继续（用于未来未测版本）
     if [[ "$major" != "8" && "$major" != "9" && "$major" != "10" ]]; then
-        warn "Detected AlmaLinux ${ver}. Script is tested for 8/9/10; continuing cautiously. / 检测到 AlmaLinux ${ver}，脚本按 8/9/10 测试，将继续尝试。"
+        warn "Detected ${PRETTY_NAME:-$id $ver}. Script is tested for 8/9/10; continuing cautiously. / 检测到 ${PRETTY_NAME:-$id $ver}，脚本按 8/9/10 测试，将继续尝试。"
     fi
 
-    # 导出给后续逻辑使用（如需要）
+    # 导出给后续逻辑使用（非必须）
     OS_ID="$id"
     OS_VERSION="$ver"
     OS_MAJOR="$major"
-    ok "Detected ${PRETTY_NAME:-AlmaLinux $ver} (major=$OS_MAJOR). / 检测到系统: ${PRETTY_NAME:-AlmaLinux $ver}。"
+    ok "Detected ${PRETTY_NAME:-$id $ver} (major=$OS_MAJOR). / 检测到系统: ${PRETTY_NAME:-$id $ver}"
 }
 
 # 备份文件（带时间戳），避免误改后无法回滚
@@ -357,6 +359,11 @@ title() {
 # 将 AlmaLinux 官方 repo 切换到指定镜像源（默认 MIT，可改为阿里云/其他镜像）
 # 原理：禁用 mirrorlist，启用/替换 baseurl 为指定镜像地址
 switch_to_ca_mirror() {
+    # 仅 AlmaLinux 执行 AlmaLinux 镜像源替换（其他 RHEL 系发行版跳过此步，避免误改仓库）
+    if [[ "${OS_ID:-}" != "almalinux" ]]; then
+        warn "Mirror switch is AlmaLinux-specific; skipping on ${PRETTY_NAME:-${OS_ID:-unknown}}. / 镜像源切换仅适配 AlmaLinux，当前系统跳过此步骤。"
+        return 0
+    fi
     log "Switching AlmaLinux repos to mirror / 正在切换 AlmaLinux 软件源: $CA_MIRROR"
     local repo
     local changed=0
@@ -958,7 +965,7 @@ bantime = 1h
 # 检测窗口（秒）
 findtime = 10m
 # 最大失败次数
-maxretry = 5
+maxretry = 3
 backend = systemd
 # 与 firewalld 集成
 banaction = firewallcmd-rich-rules[actiontype=<multiport>]
