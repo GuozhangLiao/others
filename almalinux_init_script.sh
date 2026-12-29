@@ -975,6 +975,15 @@ banaction_allports = firewallcmd-rich-rules[actiontype=<allports>]
 enabled = true
 port = ${SSH_PORT}
 logpath = %(sshd_log)s
+
+# 重复攻击 IP 长期封禁：24 小时内被封禁 3 次，则封禁 7 天（全端口）
+[recidive]
+enabled = true
+logpath = /var/log/fail2ban.log
+banaction = %(banaction_allports)s
+bantime = 7d
+findtime = 1d
+maxretry = 3
 EOF
 
     ok "Wrote fail2ban config / 已写入 fail2ban 配置: $jail_local"

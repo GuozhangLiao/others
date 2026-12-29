@@ -525,6 +525,19 @@ bantime = 1h
 EOF
     ok "Wrote fail2ban jail config / 已写入 fail2ban jail 配置: $jail_file (port=${COCKPIT_PORT})"
 
+    # recidive：重复攻击 IP 长期封禁（24h 内被封禁 3 次 -> 封禁 7 天，封禁所有端口）
+    local recidive_file="/etc/fail2ban/jail.d/recidive.local"
+    cat > "$recidive_file" <<'EOF'
+[recidive]
+enabled = true
+logpath = /var/log/fail2ban.log
+banaction = %(banaction_allports)s
+bantime = 7d
+findtime = 1d
+maxretry = 3
+EOF
+    ok "Wrote fail2ban recidive jail / 已写入 fail2ban recidive 长期封禁规则: $recidive_file"
+
     # 确保 fail2ban 可读取/重载配置
     if systemctl is-active --quiet fail2ban; then
         if fail2ban-client reload >/dev/null 2>&1; then
@@ -566,7 +579,7 @@ print_result() {
     echo -e "  - Service / 服务: cockpit.socket (enabled and started / 已启用并启动)"
     echo -e "  - Firewall / 防火墙: cockpit service/port allowed (if firewalld active) / 已放行（若 firewalld 在运行）"
     if command -v fail2ban-client >/dev/null 2>&1; then
-        echo -e "  - fail2ban: Cockpit jail configured (if fail2ban installed) / 已检测到 fail2ban 并配置 Cockpit 防护"
+        echo -e "  - fail2ban: Cockpit + recidive jails configured / 已检测到 fail2ban 并配置 Cockpit + recidive 长期封禁"
     else
         echo -e "  - fail2ban: not detected, skipped / 未检测到 fail2ban，已跳过"
     fi

@@ -1897,8 +1897,18 @@ maxretry = 3
 findtime = 10m
 bantime = 1h
 EOF
+        # recidive：重复攻击 IP 长期封禁（24h 内被封禁 3 次 -> 封禁 7 天，封禁所有端口）
+        cat >/etc/fail2ban/jail.d/recidive.local <<'EOF'
+[recidive]
+enabled = true
+logpath = /var/log/fail2ban.log
+banaction = %(banaction_allports)s
+bantime = 7d
+findtime = 1d
+maxretry = 3
+EOF
         systemctl enable --now fail2ban >>"$LOG_FILE" 2>&1 || true
-        echoContent green " ---> fail2ban 已启用（sshd 基础防护）"
+        echoContent green " ---> fail2ban 已启用（sshd 基础防护 + recidive 长期封禁）"
     else
         echoContent yellow " ---> fail2ban 未安装成功，跳过"
     fi
@@ -2180,9 +2190,19 @@ maxretry = 3
 findtime = 10m
 bantime = 1h
 EOF
+        # recidive：重复攻击 IP 长期封禁（24h 内被封禁 3 次 -> 封禁 7 天，封禁所有端口）
+        cat >/etc/fail2ban/jail.d/recidive.local <<'EOF'
+[recidive]
+enabled = true
+logpath = /var/log/fail2ban.log
+banaction = %(banaction_allports)s
+bantime = 7d
+findtime = 1d
+maxretry = 3
+EOF
         systemctl enable --now fail2ban >>"$LOG_FILE" 2>&1 || true
         systemctl restart fail2ban >>"$LOG_FILE" 2>&1 || true
-        echoContent green " ---> fail2ban 已启用 vsftpd 防护"
+        echoContent green " ---> fail2ban 已启用 vsftpd 防护 + recidive 长期封禁"
     fi
 }
 
