@@ -951,13 +951,19 @@ configure_fail2ban() {
     # firewalld 集成包（不同发行版命名可能不同，缺失时不阻断）
     dnf -y install fail2ban-firewalld >/dev/null 2>&1 || warn "fail2ban-firewalld not installed separately (may already be included). / fail2ban-firewalld 未单独安装（可能已包含）。"
 
-    # 使用 jail.local 覆盖默认配置，避免直接修改 jail.conf
+    # 使用 jail.local/jail.d/*.local 覆盖默认配置，避免直接修改 jail.conf / jail 包自带文件
     local jail_local="/etc/fail2ban/jail.local"
+    local jail_d_dir="/etc/fail2ban/jail.d"
+    local sshd_jail="${jail_d_dir}/sshd.local"
+    local recidive_jail="${jail_d_dir}/recidive.local"
+    run mkdir -p "$jail_d_dir"
     backup_file "$jail_local" 2>/dev/null || true
+    backup_file "$sshd_jail" 2>/dev/null || true
+    backup_file "$recidive_jail" 2>/dev/null || true
 
     cat > "$jail_local" <<EOF
 # Managed by almalinux_init_script.sh
-# 由初始化脚本自动生成
+# 由初始化脚本自动生成（仅保留全局 DEFAULT，具体 jail 拆分到 jail.d/*.local）
 
 [DEFAULT]
 # 默认封禁时长（秒）
@@ -970,13 +976,22 @@ backend = systemd
 # 与 firewalld 集成
 banaction = firewallcmd-rich-rules[actiontype=<multiport>]
 banaction_allports = firewallcmd-rich-rules[actiontype=<allports>]
+EOF
+
+    cat > "$sshd_jail" <<EOF
+# Managed by almalinux_init_script.sh
+# SSH 防暴力破解 jail（独立配置文件）
 
 [sshd]
 enabled = true
 port = ${SSH_PORT}
 logpath = %(sshd_log)s
+EOF
 
+    cat > "$recidive_jail" <<'EOF'
+# Managed by almalinux_init_script.sh
 # 重复攻击 IP 长期封禁：24 小时内被封禁 3 次，则封禁 7 天（全端口）
+
 [recidive]
 enabled = true
 logpath = /var/log/fail2ban.log
@@ -986,7 +1001,7 @@ findtime = 1d
 maxretry = 3
 EOF
 
-    ok "Wrote fail2ban config / 已写入 fail2ban 配置: $jail_local"
+    ok "Wrote fail2ban config / 已写入 fail2ban 配置: $jail_local, $sshd_jail, $recidive_jail"
 
     run systemctl enable --now fail2ban
     run fail2ban-client reload || run systemctl restart fail2ban
@@ -1204,7 +1219,7 @@ main() {
         fi
     fi
     if [[ "$INSTALL_FAIL2BAN" == "yes" ]]; then
-        echo -e "  - fail2ban: enabled (sshd jail, port ${SSH_PORT}) / fail2ban 已启用（保护 SSH）。"
+        echo -e "  - fail2ban: enabled (sshd jail, port ${SSH_PORT}; recidive 1d/3->7d allports) / fail2ban 已启用（SSH 防护 + recidive 长期封禁）。"
     fi
     if [[ "$INSTALL_DNF_AUTOMATIC" == "yes" ]]; then
         echo -e "  - dnf-automatic: enabled (upgrade_type=${DNF_AUTOMATIC_UPGRADE_TYPE}, apply_updates=${DNF_AUTOMATIC_APPLY_UPDATES}) / 自动更新已启用。"
