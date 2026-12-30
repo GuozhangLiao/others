@@ -1166,6 +1166,8 @@ setupHexoGitDeploy() {
         die "目标目录非空且不是 bare repo，拒绝覆盖: $HEXO_GIT_DIR"
     fi
     mkdir -p "$HEXO_GIT_DIR"
+    # 裸仓库目录需归属部署用户，否则 git init --bare（以 hexodeploy 执行）会因权限失败
+    chown "$HEXO_DEPLOY_USER:$HEXO_DEPLOY_GROUP" "$HEXO_GIT_DIR" 2>/dev/null || true
     if [[ ! -f "$HEXO_GIT_DIR/HEAD" ]]; then
         runuser -u "$HEXO_DEPLOY_USER" -- git init --bare "$HEXO_GIT_DIR" >>"$LOG_FILE" 2>&1 || die "初始化 bare repo 失败"
     fi
