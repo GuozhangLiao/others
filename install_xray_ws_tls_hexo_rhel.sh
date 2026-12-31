@@ -1095,6 +1095,8 @@ configureHexoDeploySSH() {
     else
         echoContent yellow " ---> 未配置 SSH 公钥（稍后可手动写入 ${authFile}）"
     fi
+
+    echoContent yellow " ---> 注意：若 sshd 启用了 AllowUsers 白名单，请将 ${user} 加入白名单后再 reload sshd（例：AllowUsers <admin> ${user}；先 sshd -t 再 systemctl reload sshd），否则 git push 可能被拒绝"
 }
 
 installHexoPostReceiveHook() {
