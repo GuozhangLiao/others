@@ -92,7 +92,276 @@ ADMIN_PASSWORD_GENERATED="no"
 # SSH（远程登录）配置
 # -------------------------
 # 是否启用 SSH 服务（安装 openssh-server 并 enable --now sshd）
-ENABLE_SSHD="${ENABLE_SSHD:-yes}"        # 确保 /etc/sudoers 启用 wheel（RHEL 默认通常已启用；若被注释则放开）
+ENABLE_SSHD="${ENABLE_SSHD:-yes}"        # yes/no
+
+# SSH 端口（可改为 2222 等自定义端口；脚本运行时也会提示确认/修改）
+SSH_PORT="${SSH_PORT:-22}"               # 1-65535
+
+# SSH 安全策略（本脚本加固模式默认：禁用 root SSH 登录、禁用密码认证、仅密钥登录）
+SSH_PERMIT_ROOT_LOGIN="${SSH_PERMIT_ROOT_LOGIN:-no}"   # no/yes/prohibit-password
+SSH_PASSWORD_AUTH="${SSH_PASSWORD_AUTH:-no}"           # no/yes
+SSH_ALLOW_USERS="${SSH_ALLOW_USERS:-}"                 # 空则运行时自动设为 ADMIN_USERNAME
+
+# -------------------------
+# 可选功能
+# -------------------------
+# SSH 密钥处理
+# 模式：
+# - import   : 从文件/压缩包/公钥字符串导入公钥到 authorized_keys
+# - generate : 在服务器上新生成密钥对，并将公钥写入 authorized_keys
+# 注意：加固模式下不允许 skip（否则禁用密码后可能无法登录）
+SSH_KEY_MODE="${SSH_KEY_MODE:-import}"    # import/generate
+
+# import 模式参数（按优先级使用：SSH_PUBKEY > SSH_PUBKEY_FILE > KEY_ZIP）
+SSH_PUBKEY="${SSH_PUBKEY:-}"             # 例如: "ssh-ed25519 AAAA... user@host"
+SSH_PUBKEY_FILE="${SSH_PUBKEY_FILE:-}"  # 公钥文件路径，如 /root/mykey.pub
+KEY_ZIP="${KEY_ZIP:-$HOME/key.zip}"      # 兼容旧方式：zip 内包含 *.pub 公钥文件
+
+# generate 模式参数
+SSH_KEY_TYPE="${SSH_KEY_TYPE:-ed25519}" # ed25519/rsa
+SSH_KEY_FILE="${SSH_KEY_FILE:-}"         # 私钥路径（留空则按管理员用户家目录自动生成）
+SSH_KEY_COMMENT="${SSH_KEY_COMMENT:-}"  # 留空则在生成时自动使用 <admin>@<hostname>
+
+# 是否关闭 SELinux（yes 会写入配置并尝试立即 setenforce 0）
+DISABLE_SELINUX="${DISABLE_SELINUX:-yes}" # yes/no
+
+# 是否在脚本结束后重启：ask=询问 / yes=直接重启 / no=不重启
+REBOOT_AFTER="${REBOOT_AFTER:-ask}"      # ask/yes/no
+
+# -------------------------
+# 安全与运维组件
+# -------------------------
+# fail2ban：用于防止 SSH 暴力破解（建议开启）
+INSTALL_FAIL2BAN="${INSTALL_FAIL2BAN:-yes}"     # yes/no
+
+# dnf-automatic：自动检查/安装更新（建议开启；默认仅应用安全更新）
+INSTALL_DNF_AUTOMATIC="${INSTALL_DNF_AUTOMATIC:-yes}"   # yes/no
+DNF_AUTOMATIC_UPGRADE_TYPE="${DNF_AUTOMATIC_UPGRADE_TYPE:-security}"  # default/security
+DNF_AUTOMATIC_APPLY_UPDATES="${DNF_AUTOMATIC_APPLY_UPDATES:-yes}"     # yes/no
+
+# journald：限制系统日志占用空间（建议开启）
+CONFIGURE_JOURNALD="${CONFIGURE_JOURNALD:-yes}" # yes/no
+JOURNALD_SYSTEM_MAX_USE="${JOURNALD_SYSTEM_MAX_USE:-200M}"      # 系统持久日志最大占用
+JOURNALD_RUNTIME_MAX_USE="${JOURNALD_RUNTIME_MAX_USE:-100M}"    # 运行时日志最大占用
+JOURNALD_SYSTEM_MAX_FILE_SIZE="${JOURNALD_SYSTEM_MAX_FILE_SIZE:-50M}" # 单个日志文件最大大小
+
+# -------------------------
+# 内核升级
+# -------------------------
+# 是否执行内核升级模块
+ENABLE_KERNEL_UPGRADE="${ENABLE_KERNEL_UPGRADE:-yes}"   # yes/no
+# 内核渠道：
+# - stable: 使用 AlmaLinux 官方仓库内核（稳定，推荐生产环境）
+# - latest: 使用 ELRepo kernel-ml 主线内核（较新，硬件兼容性更强但变化更快）
+KERNEL_CHANNEL="${KERNEL_CHANNEL:-stable}"             # stable/latest
+# 保留已安装内核数量（避免旧内核被自动清理；建议 >= 5）
+KERNEL_KEEP_LIMIT="${KERNEL_KEEP_LIMIT:-10}"
+
+# -------------------------
+# 静态 IP 配置（人工输入）
+# -------------------------
+# 是否配置静态 IP（默认关闭，避免误改网络导致断连）
+# 运行时如未预设为 yes，脚本会先询问是否要配置静态 IP
+SET_STATIC_IP="${SET_STATIC_IP:-no}"     # yes/no
+# 以下变量可预填；未预填且需要配置静态 IP 时，脚本会交互询问
+NET_INTERFACE="${NET_INTERFACE:-}"       # 网卡名，如 eth0 / ens192
+NET_IP="${NET_IP:-}"                     # IP 地址，如 192.168.1.100
+NET_MASK="${NET_MASK:-}"                 # 子网掩码或 CIDR 前缀，如 255.255.255.0 或 24
+NET_GATEWAY="${NET_GATEWAY:-}"           # 网关，如 192.168.1.1
+NET_DNS="${NET_DNS:-}"                   # DNS，如 1.1.1.1
+
+# 清理阶段是否保留 key.zip（导入公钥后）
+KEEP_KEY_ZIP="${KEEP_KEY_ZIP:-no}"       # yes/no
+
+# 记录生成的 SSH 密钥路径（脚本结束后用于提示）
+GENERATED_SSH_KEY_PRIVATE=""
+GENERATED_SSH_KEY_PUBLIC=""
+
+# =========================
+# 颜色与日志函数
+# =========================
+GREEN='\033[32;01m'
+RED='\033[31;01m'
+BLUE='\033[34;01m'
+YELLOW='\033[33;01m'
+NC='\033[0m'
+
+log()   { echo -e "${BLUE}[INFO]${NC} $*"; }
+
+ok()    { echo -e "${GREEN}[OK]${NC} $*"; }
+
+warn()  { echo -e "${YELLOW}[WARN]${NC} $*"; }
+
+err()   { echo -e "${RED}[ERROR]${NC} $*" >&2; }
+
+# 输出错误并退出（带退出码）
+die() {
+    err "$*"
+    exit 1
+}
+
+# 执行命令并打印（便于排查）
+run() {
+    log "RUN: $*"
+    "$@"
+}
+
+# 必须 root 运行
+require_root() {
+    if [[ "${EUID}" -ne 0 ]]; then
+        die "Please run as root. / 请使用 root 运行此脚本。"
+    fi
+}
+
+# 检查系统是否为 AlmaLinux/Rocky/CentOS Stream/RHEL 8/9/10
+check_os() {
+    if [[ ! -f /etc/os-release ]]; then
+        die "/etc/os-release not found. Unsupported system. / 未找到 /etc/os-release，不支持的系统。"
+    fi
+
+    # shellcheck disable=SC1091
+    . /etc/os-release
+
+    # 允许 almalinux / rocky / rhel / centos (stream)
+    local ok_id="no"
+    case "${ID:-}" in
+        almalinux|rocky|rhel|centos) ok_id="yes" ;;
+    esac
+
+    if [[ "$ok_id" != "yes" ]]; then
+        warn "Detected ID='${ID:-unknown}'. This script is tuned for AlmaLinux/RHEL family 8/9/10."
+        warn "检测到系统 ID='${ID:-unknown}'，脚本主要适配 AlmaLinux/RHEL 系 8/9/10。"
+        # 对于明显不匹配的系统直接退出，避免误改
+        if [[ "${ID_LIKE:-}" != *"rhel"* && "${ID_LIKE:-}" != *"fedora"* ]]; then
+            die "Unsupported OS. / 不支持的系统。"
+        fi
+    fi
+
+    # 主版本号判断
+    local major
+    major="$(echo "${VERSION_ID:-0}" | cut -d. -f1)"
+    if [[ "$major" != "8" && "$major" != "9" && "$major" != "10" ]]; then
+        die "Unsupported version: ${VERSION_ID:-unknown}. Only 8/9/10 are supported. / 仅支持 8/9/10。"
+    fi
+
+    ok "OS check passed: ${PRETTY_NAME:-$ID $VERSION_ID} / 系统检查通过。"
+}
+
+# 备份文件（若存在）
+backup_file() {
+    local f="$1"
+    if [[ -f "$f" ]]; then
+        cp -a "$f" "${f}.bak.$(date +%Y%m%d%H%M%S)"
+        ok "Backup created / 已备份: $f"
+    fi
+}
+
+# 交互确认（默认否）
+confirm() {
+    local prompt="$1"
+    local ans
+    read -r -p "${prompt} [y/N]: " ans || true
+    [[ "$ans" == "y" || "$ans" == "Y" ]]
+}
+
+# 读取用户输入（支持默认值）
+prompt_input() {
+    local prompt="$1"
+    local default="${2:-}"
+    local ans
+
+    if [[ -n "$default" ]]; then
+        read -r -p "${prompt} [${default}]: " ans || true
+        if [[ -z "$ans" ]]; then
+            printf '%s\n' "$default"
+        else
+            printf '%s\n' "$ans"
+        fi
+    else
+        read -r -p "${prompt}: " ans || true
+        printf '%s\n' "$ans"
+    fi
+}
+
+# 校验管理员用户名（Linux 常见规则）
+validate_admin_username() {
+    local u="$1"
+    [[ -n "$u" ]] || die "Admin username is empty. / 管理员用户名不能为空。"
+    [[ "$u" != "root" ]] || die "Refusing to use root as admin user. / 不允许将 root 作为管理员用户。"
+    [[ "$u" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "Invalid username '$u' (use lowercase letters/digits/_/-, start with letter/_ , max 32 chars). / 用户名格式无效。"
+}
+
+# 获取用户家目录
+get_user_home() {
+    local u="$1"
+    local home_dir
+    home_dir="$(getent passwd "$u" | cut -d: -f6 || true)"
+    if [[ -z "$home_dir" ]]; then
+        home_dir="/home/$u"
+    fi
+    printf '%s\n' "$home_dir"
+}
+
+# 生成随机密码（默认 20 位）
+generate_random_password() {
+    local len="${1:-20}"
+    local pw=""
+    if command -v openssl >/dev/null 2>&1; then
+        pw="$(openssl rand -base64 48 | tr -dc 'A-Za-z0-9!@#%^_+=-' | head -c "$len" || true)"
+    fi
+    if [[ -z "$pw" ]]; then
+        pw="$(LC_ALL=C tr -dc 'A-Za-z0-9!@#%^_+=-' </dev/urandom | head -c "$len" || true)"
+    fi
+    if [[ -z "$pw" ]]; then
+        die "Failed to generate random password. / 生成随机密码失败。"
+    fi
+    printf '%s\n' "$pw"
+}
+
+# 创建管理员用户（不启用 SSH 密码登录；仅作为系统账户/提权账户）
+create_admin_user() {
+    if [[ "$CREATE_ADMIN_USER" != "yes" ]]; then
+        warn "CREATE_ADMIN_USER!=yes, skipping admin user creation. / 未启用管理员用户创建，跳过。"
+        return 0
+    fi
+
+    validate_admin_username "$ADMIN_USERNAME"
+
+    if id "$ADMIN_USERNAME" >/dev/null 2>&1; then
+        ok "Admin user already exists: $ADMIN_USERNAME / 管理员用户已存在。"
+    else
+        log "Creating admin user '$ADMIN_USERNAME'... / 正在创建管理员用户..."
+        run useradd -m -s /bin/bash "$ADMIN_USERNAME"
+        ok "Admin user created / 管理员用户已创建: $ADMIN_USERNAME"
+    fi
+
+    # 设置密码（自动生成或使用预设），用于本地登录/sudo 场景；SSH 仍将禁用密码认证
+    if [[ -z "$ADMIN_PASSWORD" ]]; then
+        ADMIN_PASSWORD="$(generate_random_password 20)"
+        ADMIN_PASSWORD_GENERATED="yes"
+        ok "Generated random password for $ADMIN_USERNAME (will be shown at the end). / 已为管理员用户生成随机密码（脚本结束时显示）。"
+    else
+        ADMIN_PASSWORD_GENERATED="no"
+        warn "Using prefilled ADMIN_PASSWORD from environment. / 使用了环境变量中预设的管理员密码。"
+    fi
+
+    printf '%s:%s\n' "$ADMIN_USERNAME" "$ADMIN_PASSWORD" | chpasswd
+    ok "Password set for admin user '$ADMIN_USERNAME'. / 已设置管理员用户密码。"
+}
+
+# 配置管理员用户 sudo 权限（wheel 组）
+configure_admin_sudo() {
+    if [[ "$CREATE_ADMIN_USER" != "yes" ]]; then
+        log "CREATE_ADMIN_USER!=yes, skipping sudo configuration. / 未启用管理员用户创建，跳过 sudo 配置。"
+        return 0
+    fi
+
+    validate_admin_username "$ADMIN_USERNAME"
+    id "$ADMIN_USERNAME" >/dev/null 2>&1 || die "Admin user '$ADMIN_USERNAME' does not exist. / 管理员用户不存在，无法配置 sudo。"
+
+    run usermod -aG wheel "$ADMIN_USERNAME"
+
+    # 确保 /etc/sudoers 启用 wheel（RHEL 默认通常已启用；若被注释则放开）
     local sudoers="/etc/sudoers"
     if [[ -f "$sudoers" ]]; then
         if grep -Eq '^[[:space:]]*#[[:space:]]*%wheel[[:space:]]+ALL=\(ALL\)[[:space:]]+ALL' "$sudoers" && ! grep -Eq '^[[:space:]]*%wheel[[:space:]]+ALL=\(ALL\)[[:space:]]+ALL' "$sudoers"; then
