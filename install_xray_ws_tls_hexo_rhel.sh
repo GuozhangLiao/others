@@ -1241,6 +1241,108 @@ ensureHexoDeployUser() {
     chown "$user:$group" "$home"
 }
 
+# 将 Hexo 部署用户追加到 sshd AllowUsers 白名单（若存在）
+# 说明：仅在检测到 AllowUsers 时自动追加；未检测到则跳过（避免误创建白名单导致锁定）
+ensureHexoDeployUserInSshdAllowUsers() {
+    local user="$1"
+    [[ -n "$user" ]] || return 0
+
+    local -a candidates=()
+    local f
+    if [[ -f /etc/ssh/sshd_config ]]; then
+        candidates+=(/etc/ssh/sshd_config)
+    fi
+    if compgen -G "/etc/ssh/sshd_config.d/*.conf" >/dev/null 2>&1; then
+        for f in /etc/ssh/sshd_config.d/*.conf; do
+            [[ -f "$f" ]] && candidates+=("$f")
+        done
+    fi
+
+    local -a allowFiles=()
+    for f in "${candidates[@]+"${candidates[@]}"}"; do
+        if grep -Eq '^[[:space:]]*AllowUsers\b' "$f"; then
+            allowFiles+=("$f")
+        fi
+    done
+
+    if (( ${#allowFiles[@]} == 0 )); then
+        echoContent yellow " ---> 未检测到 sshd AllowUsers 白名单，跳过自动追加用户: ${user}"
+        return 0
+    fi
+
+    local alreadyAll=true
+    for f in "${allowFiles[@]}"; do
+        if ! grep -Eq "^[[:space:]]*AllowUsers\\b.*(^|[[:space:]])${user}([[:space:]]|$)" "$f"; then
+            alreadyAll=false
+            break
+        fi
+    done
+    if [[ "$alreadyAll" == "true" ]]; then
+        echoContent green " ---> sshd AllowUsers 已包含用户 ${user}，无需修改"
+        return 0
+    fi
+
+    local ts backup changed=0
+    ts=$(date +%Y%m%d_%H%M%S)
+    local -a backups=()
+    for f in "${allowFiles[@]}"; do
+        if grep -Eq "^[[:space:]]*AllowUsers\\b.*(^|[[:space:]])${user}([[:space:]]|$)" "$f"; then
+            continue
+        fi
+        backup="${f}.bak.hexo_allowusers.${ts}"
+        cp -a "$f" "$backup"
+        backups+=("${backup}::${f}")
+
+        local tmpfile
+        tmpfile=$(mktemp)
+        awk -v u="$user" '
+            /^[[:space:]]*AllowUsers([[:space:]]|$)/ {
+                found=0
+                n=split($0,a,/[[:space:]]+/)
+                for(i=1;i<=n;i++){ if(a[i]==u) found=1 }
+                if(!found){ sub(/[[:space:]]*$/, " " u) }
+            }
+            { print }
+        ' "$f" > "$tmpfile" && cat "$tmpfile" > "$f"
+        rm -f "$tmpfile"
+
+        changed=1
+        echoContent green " ---> 已将 ${user} 追加到 AllowUsers: ${f} (备份: ${backup})"
+        log "Appended ${user} to AllowUsers in ${f} (backup: ${backup})"
+    done
+
+    if (( changed == 0 )); then
+        echoContent green " ---> sshd AllowUsers 已包含用户 ${user}，无需修改"
+        return 0
+    fi
+
+    if ! sshd -t >>"$LOG_FILE" 2>&1; then
+        echoContent red " ---> sshd 配置校验失败，正在回滚 AllowUsers 修改"
+        local pair b src
+        for pair in "${backups[@]+"${backups[@]}"}"; do
+            b="${pair%%::*}"
+            src="${pair##*::}"
+            [[ -f "$b" ]] && cp -a "$b" "$src"
+        done
+        sshd -t >>"$LOG_FILE" 2>&1 || true
+        die "sshd 配置校验失败，已回滚 AllowUsers 修改 / sshd config test failed, rolled back"
+    fi
+
+    if ! (systemctl reload sshd >>"$LOG_FILE" 2>&1 || systemctl restart sshd >>"$LOG_FILE" 2>&1); then
+        echoContent red " ---> sshd 重载失败，正在回滚 AllowUsers 修改"
+        local pair b src
+        for pair in "${backups[@]+"${backups[@]}"}"; do
+            b="${pair%%::*}"
+            src="${pair##*::}"
+            [[ -f "$b" ]] && cp -a "$b" "$src"
+        done
+        sshd -t >>"$LOG_FILE" 2>&1 && (systemctl reload sshd >>"$LOG_FILE" 2>&1 || systemctl restart sshd >>"$LOG_FILE" 2>&1 || true)
+        die "sshd 重载失败，已回滚 AllowUsers 修改 / sshd reload failed, rolled back"
+    fi
+
+    echoContent green " ---> sshd AllowUsers 已更新并完成重载"
+}
+
 configureHexoDeploySSH() {
     local user group home sshDir authFile pubkey input keyMode
     user="$HEXO_DEPLOY_USER"
@@ -1388,7 +1490,7 @@ configureHexoDeploySSH() {
         esac
     fi
 
-    echoContent yellow " ---> 注意：若 sshd 启用了 AllowUsers 白名单，请将 ${user} 加入白名单后再 reload sshd（例：AllowUsers <admin> ${user}；先 sshd -t 再 systemctl reload sshd），否则 git push 可能被拒绝"
+    echoContent yellow " ---> 注意：若 sshd 启用了 AllowUsers 白名单，脚本会自动检测并尝试追加 ${user}（未检测到 AllowUsers 时将跳过，不自动创建）。若自动处理失败，请手动加入后再 reload sshd（例：AllowUsers <admin> ${user}；先 sshd -t 再 systemctl reload sshd）"
 }
 
 installHexoPostReceiveHook() {
@@ -1447,6 +1549,7 @@ setupHexoGitDeploy() {
     fi
 
     ensureHexoDeployUser
+    ensureHexoDeployUserInSshdAllowUsers "${HEXO_DEPLOY_USER}"
     configureHexoDeploySSH
 
     mkdir -p "$NGINX_WEB_ROOT"
