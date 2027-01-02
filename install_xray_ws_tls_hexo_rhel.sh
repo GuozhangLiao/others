@@ -921,23 +921,48 @@ removeUser() {
     done
 }
 # ---------- 更新 / 卸载 / Update & uninstall ----------
-# 更新 Xray 到最新稳定版
+# 更新 Xray 内核到最新稳定版
 updateXray() {
-    echoContent skyBlue "\n更新 Xray-core / Update Xray-core"
+    echoContent skyBlue "\n更新 Xray 内核 / Update Xray-core"
     if [[ ! -x "$XRAY_BIN" ]]; then
         die "Xray 未安装 / Xray not installed"
     fi
     if [[ -z "${xrayArch:-}" ]]; then
         checkSystem
     fi
-    local before after version
-    before=$($XRAY_BIN version | head -1 || true)
-    version=$(curl -s https://api.github.com/repos/XTLS/Xray-core/releases/latest | jq -r .tag_name 2>/dev/null || true)
-    [[ -n "$version" && "$version" != "null" ]] || die "无法获取版本 / Cannot fetch version"
+
+    local localVersionLine localVersion latestVersion latestVersionNormalized localVersionNormalized
+    localVersionLine=$($XRAY_BIN version 2>/dev/null | head -1 || true)
+    localVersion=$(printf '%s\n' "$localVersionLine" | awk '{for(i=1;i<=NF;i++){if($i ~ /^v?[0-9]+(\.[0-9]+)+$/){gsub(/^v/,"",$i); print $i; exit}}}')
+    [[ -n "$localVersion" ]] || localVersion="unknown"
+
+    latestVersion=$(curl -s https://api.github.com/repos/XTLS/Xray-core/releases/latest | jq -r .tag_name 2>/dev/null || true)
+    [[ -n "$latestVersion" && "$latestVersion" != "null" ]] || die "无法获取最新版本 / Cannot fetch latest version"
+    latestVersionNormalized="${latestVersion#v}"
+    localVersionNormalized="${localVersion#v}"
+
+    echoContent white "  本地版本 / Local version : ${localVersion}"
+    echoContent white "  最新版本 / Latest version: ${latestVersionNormalized}"
+
+    if [[ "$localVersionNormalized" != "unknown" && "$localVersionNormalized" == "$latestVersionNormalized" ]]; then
+        echoContent green " ---> 当前已是最新版本，无需升级 / Already up to date, no upgrade needed"
+        return 0
+    fi
+
+    if [[ "$localVersionNormalized" == "unknown" ]]; then
+        echoContent yellow " ---> 无法识别本地版本号，将按升级流程处理 / Cannot detect local version, continue with upgrade flow"
+    else
+        echoContent yellow " ---> 检测到新版本可升级 / New version available"
+    fi
+    read -r -p "是否升级到 ${latestVersionNormalized}? / Upgrade to ${latestVersionNormalized}? [y/N]: " confirmUpgrade
+    if [[ "${confirmUpgrade}" != "y" && "${confirmUpgrade}" != "Y" ]]; then
+        echoContent yellow " ---> 已取消升级 / Upgrade cancelled"
+        return 0
+    fi
 
     local tmp
     tmp=$(mktemp -d)
-    local url="https://github.com/XTLS/Xray-core/releases/download/${version}/${xrayArch}.zip"
+    local url="https://github.com/XTLS/Xray-core/releases/download/${latestVersion}/${xrayArch}.zip"
     curl -L -s -o "${tmp}/xray.zip" "$url" || die "下载失败 / Download failed"
     unzip -o "${tmp}/xray.zip" -d "${tmp}/xray" >>"$LOG_FILE" 2>&1 || die "解压失败 / Unzip failed"
     systemctl stop xray >>"$LOG_FILE" 2>&1 || true
@@ -946,10 +971,14 @@ updateXray() {
     [[ -f "${tmp}/xray/geosite.dat" ]] && install -m 644 "${tmp}/xray/geosite.dat" "${XRAY_SHARE_DIR}/geosite.dat"
     rm -rf "$tmp"
     systemctl start xray >>"$LOG_FILE" 2>&1 || die "Xray 启动失败 / Xray failed to start"
-    after=$($XRAY_BIN version | head -1 || true)
+
+    local afterVersionLine afterVersion
+    afterVersionLine=$($XRAY_BIN version 2>/dev/null | head -1 || true)
+    afterVersion=$(printf '%s\n' "$afterVersionLine" | awk '{for(i=1;i<=NF;i++){if($i ~ /^v?[0-9]+(\.[0-9]+)+$/){gsub(/^v/,"",$i); print $i; exit}}}')
+    [[ -n "$afterVersion" ]] || afterVersion="$afterVersionLine"
     echoContent green " ---> 更新完成 / Updated"
-    echoContent white "  before: ${before}"
-    echoContent white "  after : ${after}"
+    echoContent white "  before: ${localVersion}"
+    echoContent white "  after : ${afterVersion}"
 }
 
 # 卸载 Xray（保留 Nginx，避免影响站点）
@@ -1476,7 +1505,7 @@ menu() {
     echoContent white "  [02]. 查看账号 / Show accounts"
     echoContent white "  [03]. 添加用户 / Add user"
     echoContent white "  [04]. 删除用户 / Remove user"
-    echoContent white "  [05]. 更新 Xray / Update Xray-core"
+    echoContent white "  [05]. 更新 Xray 内核 / Update Xray-core"
     echoContent white "  [06]. 重启服务 / Restart services"
     echoContent white "  [07]. 查看状态 / Status"
     echoContent white "  [08]. 卸载 Xray / Uninstall Xray"
