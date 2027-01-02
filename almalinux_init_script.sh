@@ -16,9 +16,9 @@
 #   7) 安装中文支持（语言包/中文字库，默认执行；不切换系统 locale）
 #   8) 可选：关闭 SELinux（配置 + 当前会话）
 #   9) 配置并启用 firewalld
-#  10) 创建 VPS 管理普通用户（用户名人工输入，密码自动生成并在结束时打印，加入 wheel 可 sudo 提权）
-#  11) 配置 SSH 密钥登录（import=导入预上传公钥 / generate=直接生成密钥对；必须有结果否则报错暂停）
-#  12) SSH 安全加固（禁止 root SSH 登录、禁用密码认证、仅密钥登录、AllowUsers 白名单）
+#  10) 创建 VPS 管理普通用户（用户名人工输入，密码可手动输入或留空随机生成并在结束时打印，加入 wheel 可 sudo 提权）
+#  11) 配置 SSH 密钥登录（import=导入预上传公私钥 / generate=直接生成密钥对；必须有结果否则报错暂停）
+#  12) SSH 安全加固（允许 root SSH 登录、禁用密码认证、仅密钥登录、AllowUsers 白名单）
 #  13) 配置并启用 SSH 远程登录（支持自定义端口）
 #  14) 安装并配置 fail2ban（SSH 防暴力破解）
 #  15) 安装并配置 dnf-automatic（自动更新）
@@ -26,11 +26,11 @@
 #  17) 可选：配置静态 IP
 #
 # 使用说明:
-#   - 脚本运行时会人工输入/确认关键参数（主机名、管理员用户名、SSH 端口、SSH 密钥来源等）
+#   - 脚本运行时会人工输入/确认关键参数（主机名、管理员用户名/密码、SSH 端口、SSH 密钥来源等）
 #   - 静态 IP 相关信息（网卡/IP/掩码/网关/DNS）在选择配置静态 IP 后再手动输入
 #   - 也可通过环境变量预填，减少交互
 #   - 建议以 root 身份运行
-#   - 重要：脚本会禁用 SSH 密码登录并禁止 root SSH 登录，请先确保密钥可用
+#   - 重要：脚本会禁用 SSH 密码登录（仅密钥登录），请先确保密钥可用
 # ==============================================================================
 
 # 严格模式：
@@ -84,7 +84,7 @@ CREATE_ADMIN_USER="${CREATE_ADMIN_USER:-yes}"   # yes/no
 # 管理员用户名（运行时人工输入；也可通过环境变量预填）
 ADMIN_USERNAME="${ADMIN_USERNAME:-}"
 
-# 管理员密码（留空则脚本自动生成强随机密码，并在脚本结束时打印）
+# 管理员密码（留空则脚本自动生成强随机密码，并在脚本结束时打印；运行时也可手动输入）
 ADMIN_PASSWORD="${ADMIN_PASSWORD:-}"
 ADMIN_PASSWORD_GENERATED="no"
 
@@ -97,24 +97,27 @@ ENABLE_SSHD="${ENABLE_SSHD:-yes}"        # yes/no
 # SSH 端口（可改为 2222 等自定义端口；脚本运行时也会提示确认/修改）
 SSH_PORT="${SSH_PORT:-22}"               # 1-65535
 
-# SSH 安全策略（本脚本加固模式默认：禁用 root SSH 登录、禁用密码认证、仅密钥登录）
-SSH_PERMIT_ROOT_LOGIN="${SSH_PERMIT_ROOT_LOGIN:-no}"   # no/yes/prohibit-password
+# SSH 安全策略（本脚本默认：允许 root SSH 登录、禁用密码认证、仅密钥登录）
+SSH_PERMIT_ROOT_LOGIN="${SSH_PERMIT_ROOT_LOGIN:-yes}"  # no/yes/prohibit-password
 SSH_PASSWORD_AUTH="${SSH_PASSWORD_AUTH:-no}"           # no/yes
-SSH_ALLOW_USERS="${SSH_ALLOW_USERS:-}"                 # 空则运行时自动设为 ADMIN_USERNAME
+SSH_ALLOW_USERS="${SSH_ALLOW_USERS:-}"                 # 空则运行时自动设为 ADMIN_USERNAME（允许 root 登录时会自动追加 root）
 
 # -------------------------
 # 可选功能
 # -------------------------
 # SSH 密钥处理
 # 模式：
-# - import   : 从文件/压缩包/公钥字符串导入公钥到 authorized_keys
-# - generate : 在服务器上新生成密钥对，并将公钥写入 authorized_keys
+# - import   : 从指定路径导入已有公钥/私钥到管理员用户 ~/.ssh（并写入 authorized_keys）
+# - generate : 在管理员用户 ~/.ssh 下新生成密钥对，并将公钥写入 authorized_keys
 # 注意：加固模式下不允许 skip（否则禁用密码后可能无法登录）
 SSH_KEY_MODE="${SSH_KEY_MODE:-import}"    # import/generate
 
-# import 模式参数（按优先级使用：SSH_PUBKEY > SSH_PUBKEY_FILE > KEY_ZIP）
+# import 模式参数
+# - 推荐：分别指定 SSH_PUBKEY_FILE 与 SSH_PRIVATE_KEY_FILE（脚本会移动到管理员用户 ~/.ssh 并设置权限/属主）
+# - 兼容：SSH_PUBKEY（公钥字符串）/ KEY_ZIP（仅导入公钥，不包含私钥）
 SSH_PUBKEY="${SSH_PUBKEY:-}"             # 例如: "ssh-ed25519 AAAA... user@host"
 SSH_PUBKEY_FILE="${SSH_PUBKEY_FILE:-}"  # 公钥文件路径，如 /root/mykey.pub
+SSH_PRIVATE_KEY_FILE="${SSH_PRIVATE_KEY_FILE:-}" # 私钥文件路径，如 /root/mykey
 KEY_ZIP="${KEY_ZIP:-$HOME/key.zip}"      # 兼容旧方式：zip 内包含 *.pub 公钥文件
 
 # generate 模式参数
@@ -283,6 +286,15 @@ prompt_input() {
     fi
 }
 
+# 读取敏感输入（不回显；留空返回空字符串）
+prompt_secret() {
+    local prompt="$1"
+    local ans
+    read -r -s -p "${prompt}: " ans || true
+    echo >&2
+    printf '%s\n' "$ans"
+}
+
 # 校验管理员用户名（Linux 常见规则）
 validate_admin_username() {
     local u="$1"
@@ -335,14 +347,17 @@ create_admin_user() {
         ok "Admin user created / 管理员用户已创建: $ADMIN_USERNAME"
     fi
 
-    # 设置密码（自动生成或使用预设），用于本地登录/sudo 场景；SSH 仍将禁用密码认证
+    # 设置密码（手动输入或自动生成），用于本地登录/sudo 场景；SSH 仍将禁用密码认证
     if [[ -z "$ADMIN_PASSWORD" ]]; then
         ADMIN_PASSWORD="$(generate_random_password 20)"
         ADMIN_PASSWORD_GENERATED="yes"
         ok "Generated random password for $ADMIN_USERNAME (will be shown at the end). / 已为管理员用户生成随机密码（脚本结束时显示）。"
     else
-        ADMIN_PASSWORD_GENERATED="no"
-        warn "Using prefilled ADMIN_PASSWORD from environment. / 使用了环境变量中预设的管理员密码。"
+        # 若是交互手动输入，collect_user_input 已提示；这里仅兜底标记
+        if [[ "$ADMIN_PASSWORD_GENERATED" != "yes" ]]; then
+            ADMIN_PASSWORD_GENERATED="no"
+        fi
+        ok "Using provided password for $ADMIN_USERNAME. / 已为管理员用户设置指定密码。"
     fi
 
     printf '%s:%s\n' "$ADMIN_USERNAME" "$ADMIN_PASSWORD" | chpasswd
@@ -411,6 +426,24 @@ collect_user_input() {
         done
         validate_admin_username "$ADMIN_USERNAME"
         ok "Admin user to create/use / 将创建/使用的管理员用户: $ADMIN_USERNAME"
+
+        # 管理员密码（可手动输入；留空则脚本自动生成随机密码）
+        if [[ -z "$ADMIN_PASSWORD" ]]; then
+            local _admin_pw
+            _admin_pw="$(prompt_secret "Enter password for admin user '${ADMIN_USERNAME}' (leave empty to auto-generate random password) / 请输入管理员用户 '${ADMIN_USERNAME}' 的密码（留空则系统自动生成随机密码）")"
+            if [[ -n "$_admin_pw" ]]; then
+                ADMIN_PASSWORD="$_admin_pw"
+                ADMIN_PASSWORD_GENERATED="no"
+                ok "Admin password set from manual input. / 已使用手动输入的管理员密码。"
+            else
+                ADMIN_PASSWORD=""
+                ADMIN_PASSWORD_GENERATED="yes"
+                ok "Admin password left empty; a random password will be generated. / 管理员密码留空，将自动生成随机密码。"
+            fi
+        else
+            ADMIN_PASSWORD_GENERATED="no"
+            warn "ADMIN_PASSWORD prefilled from environment; skipping prompt. / 已通过环境变量预设管理员密码，跳过交互输入。"
+        fi
     fi
 
     # SSH 密钥处理（仅允许 import/generate；必须有结果）
@@ -419,7 +452,7 @@ collect_user_input() {
     case "$kmode" in
         import|generate) SSH_KEY_MODE="$kmode" ;;
         skip)
-            die "SSH_KEY_MODE=skip is not allowed because SSH password login/root login will be disabled. / 已禁用密码登录和root SSH登录，不能跳过密钥配置。"
+            die "SSH_KEY_MODE=skip is not allowed because SSH password login is disabled (key-only). / 已禁用密码登录（仅密钥登录），不能跳过密钥配置。"
             ;;
         *)
             die "Unknown SSH key mode '$kmode' (allowed: import|generate). / 未知 SSH 密钥模式。"
@@ -427,13 +460,23 @@ collect_user_input() {
     esac
 
     if [[ "$SSH_KEY_MODE" == "import" ]]; then
-        # 方式1：指定路径下的公钥（提前上传）
-        if [[ -z "$SSH_PUBKEY" && -z "$SSH_PUBKEY_FILE" && ! -f "$KEY_ZIP" ]]; then
+        # 方式1：分别指定公钥/私钥路径（提前上传），脚本会移动到管理员用户 ~/.ssh
+        if [[ -z "$SSH_PUBKEY" && -z "$SSH_PUBKEY_FILE" && -z "$SSH_PRIVATE_KEY_FILE" && ! -f "$KEY_ZIP" ]]; then
             SSH_PUBKEY_FILE="$(prompt_input "Enter public key file path to import (required, pre-uploaded) / 请输入要导入的公钥文件路径（必填，需提前上传）" "")"
+            SSH_PRIVATE_KEY_FILE="$(prompt_input "Enter private key file path to import (required, pre-uploaded) / 请输入要导入的私钥文件路径（必填，需提前上传）" "")"
         fi
-        [[ -n "$SSH_PUBKEY" || -n "$SSH_PUBKEY_FILE" || -f "$KEY_ZIP" ]] || die "Import mode selected but no public key source provided. / 选择了导入公钥模式，但未提供公钥来源（SSH_PUBKEY/SSH_PUBKEY_FILE/KEY_ZIP）。"
-        if [[ -n "$SSH_PUBKEY_FILE" && ! -f "$SSH_PUBKEY_FILE" ]]; then
-            die "Public key file not found: $SSH_PUBKEY_FILE / 指定的公钥文件不存在。"
+
+        # 若指定了公钥/私钥文件路径，则要求成对提供（避免只导入一半）
+        if [[ -n "$SSH_PUBKEY_FILE" || -n "$SSH_PRIVATE_KEY_FILE" ]]; then
+            [[ -n "$SSH_PUBKEY_FILE" && -n "$SSH_PRIVATE_KEY_FILE" ]] || die "Import mode requires both public key and private key file paths. / 导入模式需要同时指定公钥和私钥文件路径。"
+            [[ -f "$SSH_PUBKEY_FILE" ]] || die "Public key file not found: $SSH_PUBKEY_FILE / 指定的公钥文件不存在。"
+            [[ -f "$SSH_PRIVATE_KEY_FILE" ]] || die "Private key file not found: $SSH_PRIVATE_KEY_FILE / 指定的私钥文件不存在。"
+        elif [[ -n "$SSH_PUBKEY" ]]; then
+            warn "SSH_PUBKEY (string) provided without private key file; only public key will be installed. / 仅提供了公钥字符串，未提供私钥文件：将只安装公钥。"
+        elif [[ -f "$KEY_ZIP" ]]; then
+            warn "KEY_ZIP legacy mode selected; only public key will be imported from zip. / 使用了 KEY_ZIP 兼容模式：仅会从压缩包导入公钥。"
+        else
+            die "Import mode selected but no public/private key source provided. / 选择了导入公钥模式，但未提供公钥/私钥来源。"
         fi
     elif [[ "$SSH_KEY_MODE" == "generate" ]]; then
         # 方式2：直接创建密钥对
@@ -488,9 +531,18 @@ collect_user_input() {
         esac
     fi
 
-    # SSH 白名单（仅允许管理员用户）
-    if [[ "$CREATE_ADMIN_USER" == "yes" && -z "$SSH_ALLOW_USERS" ]]; then
-        SSH_ALLOW_USERS="$ADMIN_USERNAME"
+    # SSH 白名单（默认包含管理员用户；若允许 root 登录则自动追加 root）
+    if [[ -z "$SSH_ALLOW_USERS" ]]; then
+        if [[ "$CREATE_ADMIN_USER" == "yes" && -n "$ADMIN_USERNAME" ]]; then
+            SSH_ALLOW_USERS="$ADMIN_USERNAME"
+        elif [[ "$SSH_PERMIT_ROOT_LOGIN" == "yes" ]]; then
+            SSH_ALLOW_USERS="root"
+        fi
+    fi
+    if [[ "$SSH_PERMIT_ROOT_LOGIN" == "yes" && -n "$SSH_ALLOW_USERS" ]]; then
+        if ! grep -Eq '(^|[[:space:]])root($|[[:space:]])' <<<"$SSH_ALLOW_USERS"; then
+            SSH_ALLOW_USERS="${SSH_ALLOW_USERS} root"
+        fi
     fi
 
     echo
@@ -785,7 +837,14 @@ configure_sshd() {
     # 强制安全策略（防止误配置导致暴露）
     if [[ "$CREATE_ADMIN_USER" == "yes" ]]; then
         validate_admin_username "$ADMIN_USERNAME"
-        SSH_ALLOW_USERS="${SSH_ALLOW_USERS:-$ADMIN_USERNAME}"
+        if [[ -z "$SSH_ALLOW_USERS" ]]; then
+            SSH_ALLOW_USERS="$ADMIN_USERNAME"
+        fi
+    fi
+    if [[ "$SSH_PERMIT_ROOT_LOGIN" == "yes" && -n "$SSH_ALLOW_USERS" ]]; then
+        if ! grep -Eq '(^|[[:space:]])root($|[[:space:]])' <<<"$SSH_ALLOW_USERS"; then
+            SSH_ALLOW_USERS="${SSH_ALLOW_USERS} root"
+        fi
     fi
     [[ -n "$SSH_ALLOW_USERS" ]] || die "SSH_ALLOW_USERS is empty. Refusing to apply hardened SSH config. / SSH 白名单为空，拒绝应用加固配置。"
 
@@ -795,6 +854,10 @@ configure_sshd() {
         admin_home="$(get_user_home "$ADMIN_USERNAME")"
         admin_auth_keys="${admin_home}/.ssh/authorized_keys"
         [[ -s "$admin_auth_keys" ]] || die "Authorized key not found for $ADMIN_USERNAME ($admin_auth_keys). Refusing to apply key-only SSH hardening. / 未找到管理员用户公钥，拒绝应用仅密钥登录加固。"
+    fi
+
+    if [[ "$SSH_PERMIT_ROOT_LOGIN" == "yes" ]]; then
+        warn "Root SSH login is enabled. Ensure root has a valid authorized key if you plan to login as root (password auth is disabled). / 已允许 root SSH 登录；由于禁用密码认证，请确保 root 已配置可用密钥。"
     fi
 
     # 确保主配置文件包含 drop-in 目录（AlmaLinux 8/9/10 默认通常已包含）
@@ -810,7 +873,7 @@ configure_sshd() {
     local dropin="/etc/ssh/sshd_config.d/99-init-script.conf"
     backup_file "$dropin" 2>/dev/null || true
 
-    # 写入 SSH 加固配置（仅密钥、禁 root、白名单）
+    # 写入 SSH 加固配置（仅密钥登录、密码禁用、AllowUsers 白名单；root 登录按配置项控制）
     cat > "$dropin" <<EOF
 # Managed by almalinux_init_script.sh
 # 由初始化脚本自动生成（SSH 加固）
@@ -821,7 +884,7 @@ ListenAddress 0.0.0.0
 # ListenAddress ::
 
 Protocol 2
-PermitRootLogin no
+PermitRootLogin ${SSH_PERMIT_ROOT_LOGIN}
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 ChallengeResponseAuthentication no
@@ -864,7 +927,7 @@ EOF
     run sshd -t
     run systemctl enable --now sshd
     run systemctl reload sshd || run systemctl restart sshd
-    ok "SSHD is enabled and running (port ${SSH_PORT}, key-only, root disabled, allowusers=${SSH_ALLOW_USERS}). / SSH 服务已启用并运行（仅密钥、禁root、白名单）。"
+    ok "SSHD is enabled and running (port ${SSH_PORT}, key-only, root_login=${SSH_PERMIT_ROOT_LOGIN}, allowusers=${SSH_ALLOW_USERS}). / SSH 服务已启用并运行（仅密钥登录、root_login=${SSH_PERMIT_ROOT_LOGIN}、白名单）。"
 }
 
 # SSH 密钥处理（导入已有公钥 / 新生成密钥对）- 目标为管理员用户
@@ -892,23 +955,62 @@ setup_ssh_key() {
 
     case "$SSH_KEY_MODE" in
         import)
-            log "Importing SSH public key for admin user... / 正在为管理员用户导入 SSH 公钥..."
-            # 优先级：SSH_PUBKEY > SSH_PUBKEY_FILE > KEY_ZIP
-            if [[ -n "$SSH_PUBKEY" ]]; then
+            log "Importing SSH key pair/public key for admin user... / 正在为管理员用户导入 SSH 密钥..."
+            # 优先级：SSH_PUBKEY_FILE+SSH_PRIVATE_KEY_FILE（成对移动）> SSH_PUBKEY（字符串，仅公钥）> KEY_ZIP（兼容，仅公钥）
+            if [[ -n "$SSH_PUBKEY_FILE" || -n "$SSH_PRIVATE_KEY_FILE" ]]; then
+                [[ -n "$SSH_PUBKEY_FILE" && -n "$SSH_PRIVATE_KEY_FILE" ]] || die "Both SSH_PUBKEY_FILE and SSH_PRIVATE_KEY_FILE are required. / 必须同时指定公钥和私钥文件路径。"
+                [[ -f "$SSH_PUBKEY_FILE" ]] || die "Public key file not found: $SSH_PUBKEY_FILE / 公钥文件不存在。"
+                [[ -f "$SSH_PRIVATE_KEY_FILE" ]] || die "Private key file not found: $SSH_PRIVATE_KEY_FILE / 私钥文件不存在。"
+
+                local pub_src priv_src pub_name priv_name pub_dest priv_dest
+                pub_src="$SSH_PUBKEY_FILE"
+                priv_src="$SSH_PRIVATE_KEY_FILE"
+                pub_name="$(basename "$pub_src")"
+                priv_name="$(basename "$priv_src")"
+                pub_dest="${ssh_dir}/${pub_name}"
+                priv_dest="${ssh_dir}/${priv_name}"
+
+                # 避免同名冲突覆盖
+                if [[ "$pub_src" != "$pub_dest" && -e "$pub_dest" ]]; then
+                    die "Target public key already exists: $pub_dest / 目标公钥文件已存在，请先处理同名文件。"
+                fi
+                if [[ "$priv_src" != "$priv_dest" && -e "$priv_dest" ]]; then
+                    die "Target private key already exists: $priv_dest / 目标私钥文件已存在，请先处理同名文件。"
+                fi
+
+                if [[ "$pub_src" != "$pub_dest" ]]; then
+                    run mv -f -- "$pub_src" "$pub_dest"
+                    ok "Moved public key to / 已移动公钥到: $pub_dest"
+                else
+                    ok "Public key already in target location / 公钥已在目标位置: $pub_dest"
+                fi
+                if [[ "$priv_src" != "$priv_dest" ]]; then
+                    run mv -f -- "$priv_src" "$priv_dest"
+                    ok "Moved private key to / 已移动私钥到: $priv_dest"
+                else
+                    ok "Private key already in target location / 私钥已在目标位置: $priv_dest"
+                fi
+
+                run chown "$ADMIN_USERNAME:$ADMIN_USERNAME" "$pub_dest" "$priv_dest"
+                run chmod 644 "$pub_dest"
+                run chmod 600 "$priv_dest"
+
+                local pub_from_file
+                pub_from_file="$(tr -d '\r' < "$pub_dest" | sed -n '1p')"
+                [[ -n "$pub_from_file" ]] || die "Public key file is empty: $pub_dest / 公钥文件为空。"
+                if ! grep -Fqx "$pub_from_file" "$auth_keys"; then
+                    echo "$pub_from_file" >> "$auth_keys"
+                    ok "Public key appended to authorized_keys / 公钥已追加到: $auth_keys"
+                else
+                    ok "Public key already present in authorized_keys. / 公钥已存在于 authorized_keys。"
+                fi
+
+                GENERATED_SSH_KEY_PRIVATE="$priv_dest"
+                GENERATED_SSH_KEY_PUBLIC="$pub_dest"
+            elif [[ -n "$SSH_PUBKEY" ]]; then
                 if ! grep -Fqx "$SSH_PUBKEY" "$auth_keys"; then
                     echo "$SSH_PUBKEY" >> "$auth_keys"
                     ok "Public key appended / 公钥已追加到: $auth_keys"
-                else
-                    ok "Public key already present. / 公钥已存在。"
-                fi
-            elif [[ -n "$SSH_PUBKEY_FILE" ]]; then
-                [[ -f "$SSH_PUBKEY_FILE" ]] || die "Public key file not found: $SSH_PUBKEY_FILE / 公钥文件不存在。"
-                local pub_from_file
-                pub_from_file="$(tr -d '\r' < "$SSH_PUBKEY_FILE" | sed -n '1p')"
-                [[ -n "$pub_from_file" ]] || die "Public key file is empty: $SSH_PUBKEY_FILE / 公钥文件为空。"
-                if ! grep -Fqx "$pub_from_file" "$auth_keys"; then
-                    echo "$pub_from_file" >> "$auth_keys"
-                    ok "Public key imported from file / 已从文件导入公钥: $SSH_PUBKEY_FILE"
                 else
                     ok "Public key already present. / 公钥已存在。"
                 fi
@@ -932,14 +1034,14 @@ setup_ssh_key() {
                 rm -rf "$tmpdir"
                 ok "Public key imported from / 已从压缩包导入公钥: $KEY_ZIP"
             else
-                die "SSH_KEY_MODE=import but no public key source found. / 导入模式但未找到公钥来源（请设置 SSH_PUBKEY / SSH_PUBKEY_FILE / KEY_ZIP）。"
+                die "SSH_KEY_MODE=import but no public/private key source found. / 导入模式但未找到公钥/私钥来源（请设置 SSH_PUBKEY_FILE+SSH_PRIVATE_KEY_FILE / SSH_PUBKEY / KEY_ZIP）。"
             fi
             ;;
         generate)
             log "Generating new SSH key pair for admin user... / 正在为管理员用户生成新的 SSH 密钥对..."
             command -v ssh-keygen >/dev/null 2>&1 || run dnf -y install openssh-clients
 
-            # 根据密钥类型给默认文件名兜底（默认放在管理员用户家目录）
+            # 根据密钥类型给默认文件名兜底（默认放在管理员用户家目录 .ssh 下）
             if [[ -z "$SSH_KEY_FILE" ]]; then
                 if [[ "$SSH_KEY_TYPE" == "rsa" ]]; then
                     SSH_KEY_FILE="${admin_home}/.ssh/id_rsa"
@@ -947,6 +1049,15 @@ setup_ssh_key() {
                     SSH_KEY_FILE="${admin_home}/.ssh/id_ed25519"
                 fi
             fi
+
+            # 强制生成位置在管理员用户 ~/.ssh 下，确保属主/权限管理一致
+            case "$SSH_KEY_FILE" in
+                "${admin_home}/.ssh/"*) ;;
+                *)
+                    warn "SSH_KEY_FILE is outside ${admin_home}/.ssh; overriding to admin user's ~/.ssh for correct ownership/permissions. / 检测到私钥路径不在管理员用户 ~/.ssh 下，将改为管理员 ~/.ssh。"
+                    SSH_KEY_FILE="${admin_home}/.ssh/$(basename "$SSH_KEY_FILE")"
+                    ;;
+            esac
 
             local key_dir
             key_dir="$(dirname "$SSH_KEY_FILE")"
@@ -1000,7 +1111,7 @@ setup_ssh_key() {
     [[ -s "$auth_keys" ]] || die "authorized_keys is empty after SSH key setup. / SSH 密钥配置后 authorized_keys 仍为空。"
 
     ok "SSH key setup completed for $ADMIN_USERNAME (mode=${SSH_KEY_MODE}). / 管理员用户 SSH 密钥配置完成。"
-    warn "Password SSH login will be disabled and root SSH login will be blocked. Test key login before disconnecting. / 将禁用密码登录和 root SSH 登录，请先测试密钥登录。"
+    warn "Password SSH login will be disabled (key-only). Test key login before disconnecting. / 将禁用密码登录（仅密钥登录），请先测试密钥登录。"
 }
 
 # =========================
@@ -1412,11 +1523,15 @@ main() {
     echo -e "  - SELinux: $( [[ "$DISABLE_SELINUX" == "yes" ]] && echo 'disabled (reboot required) / 已禁用（需重启生效）' || echo 'unchanged / 未更改' )"
     if [[ "$CREATE_ADMIN_USER" == "yes" ]]; then
         echo -e "  - Admin user / 管理员用户: ${ADMIN_USERNAME}"
-        echo -e "  - Admin password (auto) / 管理员密码（自动生成，请妥善保存）: ${ADMIN_PASSWORD}"
+        if [[ "$ADMIN_PASSWORD_GENERATED" == "yes" ]]; then
+            echo -e "  - Admin password (auto) / 管理员密码（自动生成，请妥善保存）: ${ADMIN_PASSWORD}"
+        else
+            echo -e "  - Admin password / 管理员密码: (manually set / 已手动设置，脚本不再重复显示)"
+        fi
         echo -e "  - Sudo: allowed via wheel group (use: sudo <cmd>) / 可通过 wheel 组使用 sudo 提权"
     fi
     if [[ "$ENABLE_SSHD" == "yes" ]]; then
-        echo -e "  - SSH: enabled on port ${SSH_PORT} (key-only, root login disabled, allowusers=${SSH_ALLOW_USERS}). / SSH 已启用（仅密钥登录，root 禁止登录，白名单限制）。"
+        echo -e "  - SSH: enabled on port ${SSH_PORT} (key-only, password auth disabled, root_login=${SSH_PERMIT_ROOT_LOGIN}, allowusers=${SSH_ALLOW_USERS}). / SSH 已启用（仅密钥登录，密码禁用，root_login=${SSH_PERMIT_ROOT_LOGIN}，白名单限制）。"
         echo -e "  - Test SSH login now / 请立即测试 SSH 登录: ssh -p ${SSH_PORT} -i <your-private-key> ${ADMIN_USERNAME}@<server-ip>"
         echo -e "  - IMPORTANT: keep current session open until key login is verified. / 重要：在密钥登录验证成功前不要断开当前会话。"
     fi
@@ -1436,8 +1551,15 @@ main() {
         local _admin_home _auth_keys
         _admin_home="$(getent passwd "$ADMIN_USERNAME" 2>/dev/null | cut -d: -f6 || true)"
         _auth_keys="${_admin_home:-/home/${ADMIN_USERNAME}}/.ssh/authorized_keys"
-        echo -e "  - SSH key: imported for ${ADMIN_USERNAME} / 已为管理员用户导入公钥"
+        echo -e "  - SSH key: imported for ${ADMIN_USERNAME} / 已为管理员用户导入 SSH 密钥"
+        if [[ -n "$GENERATED_SSH_KEY_PUBLIC" ]]; then
+            echo -e "  - Public key / 公钥: ${GENERATED_SSH_KEY_PUBLIC}"
+        fi
+        if [[ -n "$GENERATED_SSH_KEY_PRIVATE" ]]; then
+            echo -e "  - Private key / 私钥: ${GENERATED_SSH_KEY_PRIVATE}"
+        fi
         echo -e "  - Authorized keys: ${_auth_keys}"
+        echo -e "  - Ownership/permissions / 属主与权限: ${_admin_home:-/home/${ADMIN_USERNAME}}/.ssh -> ${ADMIN_USERNAME}:${ADMIN_USERNAME} (700), private 600, public 644, authorized_keys 600"
     elif [[ "$SSH_KEY_MODE" == "generate" ]]; then
         local _admin_home _auth_keys
         _admin_home="$(getent passwd "$ADMIN_USERNAME" 2>/dev/null | cut -d: -f6 || true)"
