@@ -522,6 +522,10 @@ backend = auto
 maxretry = 3
 findtime = 10m
 bantime = 1h
+# 逐步增加重复攻击者的封禁时间
+bantime.increment = true
+bantime.factor = 1
+bantime.maxtime = 1w
 EOF
     ok "Wrote fail2ban jail config / 已写入 fail2ban jail 配置: $jail_file (port=${COCKPIT_PORT})"
 

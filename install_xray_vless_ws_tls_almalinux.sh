@@ -2068,6 +2068,10 @@ enabled = true
 maxretry = 3
 findtime = 10m
 bantime = 1h
+# 逐步增加重复攻击者的封禁时间
+bantime.increment = true
+bantime.factor = 1
+bantime.maxtime = 1w
 EOF
         # recidive：重复攻击 IP 长期封禁（24h 内被封禁 3 次 -> 封禁 7 天，封禁所有端口）
         cat >/etc/fail2ban/jail.d/recidive.local <<'EOF'
@@ -2361,6 +2365,10 @@ logpath = /var/log/vsftpd.log
 maxretry = 3
 findtime = 10m
 bantime = 1h
+# 逐步增加重复攻击者的封禁时间
+bantime.increment = true
+bantime.factor = 1
+bantime.maxtime = 1w
 EOF
         # recidive：重复攻击 IP 长期封禁（24h 内被封禁 3 次 -> 封禁 7 天，封禁所有端口）
         cat >/etc/fail2ban/jail.d/recidive.local <<'EOF'

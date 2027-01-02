@@ -1275,6 +1275,10 @@ configure_fail2ban() {
 [DEFAULT]
 # 默认封禁时长（秒）
 bantime = 1h
+# 逐步增加重复攻击者的封禁时间
+bantime.increment = true
+bantime.factor = 1
+bantime.maxtime = 1w
 # 检测窗口（秒）
 findtime = 10m
 # 最大失败次数
