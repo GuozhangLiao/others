@@ -47,6 +47,9 @@ NGINX_CONF_DIR="/etc/nginx/conf.d"               # Nginx 配置目录（Alma/RHE
 NGINX_WEB_ROOT="/web/nginx/html"                 # 伪装站点根目录
 USERS_DB="/etc/xray/users.json"                  # 本地用户数据库（uuid/name）
 META_FILE="/etc/xray/meta.env"                   # 安装元信息（域名/路径/端口）
+XRAY_AUTO_UPDATE_CRON="/etc/cron.d/xray-auto-update" # Xray 内核自动更新 cron 任务
+XRAY_AUTO_UPDATE_LOG="/var/log/xray-auto-update.log" # Xray 内核自动更新日志
+XRAY_SCRIPT_INSTALL_PATH="/etc/xray-script/install.sh" # 脚本安装副本路径（供 cron/快捷命令使用）
 
 # ---------- 输出与日志 / UI & logging ----------
 echoType='echo -e'
@@ -798,41 +801,111 @@ showAccounts() {
 }
 
 # ---------- 用户管理 / User management ----------
-# 添加用户（写入 users.json，重新生成配置并重启 Xray）
+# 添加用户（批量录入，最后统一写入并重启 Xray）
 addUser() {
     loadMeta
     loadUsers
     [[ -n "${domain:-}" ]] || die "未检测到安装信息 / Not installed"
-    read -r -p "输入新用户名(留空自动生成) / New user name (empty=auto): " name
-    if [[ -z "$name" ]]; then
-        name="user-$(randomAlnum 4)"
-    fi
-    if jq -e --arg n "$name" '.[] | select(.name==$n)' "$USERS_DB" >/dev/null 2>&1; then
-        die "用户名已存在 / User exists: $name"
+
+    local countInput userCount
+    read -r -p "要添加几个用户? [1] / How many users to add? [1]: " countInput
+    countInput="${countInput:-1}"
+    [[ "${countInput}" =~ ^[0-9]+$ ]] || { echoContent red "输入无效，请输入正整数 / Invalid input, please enter a positive integer"; return 1; }
+    userCount=$((10#${countInput}))
+    if (( userCount < 1 )); then
+        echoContent red "用户数量必须 >= 1 / User count must be >= 1"
+        return 1
     fi
 
-    local inputUUID uuid
-    read -r -p "输入自定义 UUID(留空自动生成) / Custom UUID (empty=auto): " inputUUID
-    if [[ -z "${inputUUID}" ]]; then
-        uuid=$(${XRAY_BIN} uuid 2>/dev/null || cat /proc/sys/kernel/random/uuid)
-    else
-        if [[ ! "${inputUUID}" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
-            die "UUID 格式无效 / Invalid UUID format: ${inputUUID}"
-        fi
-        if jq -e --arg u "${inputUUID}" '.[] | select(.uuid==$u)' "$USERS_DB" >/dev/null 2>&1; then
-            die "UUID 已存在 / UUID already exists: ${inputUUID}"
-        fi
-        uuid="${inputUUID}"
-    fi
+    local -a newNames=()
+    local -a newUUIDs=()
+    local i name inputUUID uuid
+    for ((i=1; i<=userCount; i++)); do
+        echoContent skyBlue "
+--- 录入第 ${i}/${userCount} 个用户 / Enter user ${i}/${userCount} ---"
 
-    local tmp
+        while true; do
+            read -r -p "输入用户名(留空自动生成) / User name (empty=auto): " name
+            if [[ -z "$name" ]]; then
+                name="user-$(randomAlnum 4)"
+            fi
+            if jq -e --arg n "$name" '.[] | select(.name==$n)' "$USERS_DB" >/dev/null 2>&1; then
+                echoContent red "用户名已存在于现有用户中 / User already exists: ${name}"
+                continue
+            fi
+            local dupName="false"
+            local existingName
+            if (( ${#newNames[@]} > 0 )); then
+                for existingName in "${newNames[@]}"; do
+                    if [[ "${existingName}" == "${name}" ]]; then
+                        dupName="true"
+                        break
+                    fi
+                done
+            fi
+            if [[ "${dupName}" == "true" ]]; then
+                echoContent red "用户名与本批次录入重复 / Duplicate in current batch: ${name}"
+                continue
+            fi
+            break
+        done
+
+        while true; do
+            read -r -p "输入自定义 UUID(留空自动生成) / Custom UUID (empty=auto): " inputUUID
+            if [[ -z "${inputUUID}" ]]; then
+                uuid=$(${XRAY_BIN} uuid 2>/dev/null || cat /proc/sys/kernel/random/uuid)
+            else
+                if [[ ! "${inputUUID}" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+                    echoContent red "UUID 格式无效 / Invalid UUID format: ${inputUUID}"
+                    continue
+                fi
+                uuid="${inputUUID}"
+            fi
+
+            if jq -e --arg u "$uuid" '.[] | select(.uuid==$u)' "$USERS_DB" >/dev/null 2>&1; then
+                echoContent red "UUID 已存在于现有用户中 / UUID already exists: ${uuid}"
+                continue
+            fi
+            local dupUUID="false"
+            local existingUUID
+            if (( ${#newUUIDs[@]} > 0 )); then
+                for existingUUID in "${newUUIDs[@]}"; do
+                    if [[ "${existingUUID}" == "${uuid}" ]]; then
+                        dupUUID="true"
+                        break
+                    fi
+                done
+            fi
+            if [[ "${dupUUID}" == "true" ]]; then
+                echoContent red "UUID 与本批次录入重复 / Duplicate UUID in current batch: ${uuid}"
+                continue
+            fi
+            break
+        done
+
+        newNames+=("${name}")
+        newUUIDs+=("${uuid}")
+        echoContent green " ---> 已记录待添加用户: ${name} (${uuid})"
+    done
+
+    local tmp batchJson
+    batchJson='[]'
+    for ((i=0; i<${#newNames[@]}; i++)); do
+        batchJson=$(printf '%s' "$batchJson" | jq --arg name "${newNames[$i]}" --arg uuid "${newUUIDs[$i]}" '. + [{"uuid":$uuid,"name":$name}]')
+    done
+
     tmp=$(mktemp)
-    jq --arg uuid "$uuid" --arg name "$name" '. + [{"uuid":$uuid,"name":$name}]' "$USERS_DB" >"$tmp"
+    jq --argjson newUsers "$batchJson" '. + $newUsers' "$USERS_DB" >"$tmp"
     mv "$tmp" "$USERS_DB"
-    echoContent green " ---> 用户已添加 / User added: ${name}"
-    echoContent white "     UUID: ${uuid}"
+
     initXrayConfig
     systemctl restart xray >>"$LOG_FILE" 2>&1
+
+    echoContent green "
+ ---> 已新增 ${#newNames[@]} 个用户 / Added ${#newNames[@]} user(s):"
+    for ((i=0; i<${#newNames[@]}; i++)); do
+        echoContent white "  - ${newNames[$i]} (${newUUIDs[$i]})"
+    done
     showAccounts
 }
 
@@ -921,9 +994,11 @@ removeUser() {
     done
 }
 # ---------- 更新 / 卸载 / Update & uninstall ----------
-# 更新 Xray 内核到最新稳定版
-updateXray() {
-    echoContent skyBlue "\n更新 Xray 内核 / Update Xray-core"
+# 更新 Xray 内核到最新稳定版（manual=交互确认，auto=自动升级）
+updateXrayCore() {
+    local mode="${1:-manual}"
+    echoContent skyBlue "
+更新 Xray 内核 / Update Xray-core"
     if [[ ! -x "$XRAY_BIN" ]]; then
         die "Xray 未安装 / Xray not installed"
     fi
@@ -933,7 +1008,8 @@ updateXray() {
 
     local localVersionLine localVersion latestVersion latestVersionNormalized localVersionNormalized
     localVersionLine=$($XRAY_BIN version 2>/dev/null | head -1 || true)
-    localVersion=$(printf '%s\n' "$localVersionLine" | awk '{for(i=1;i<=NF;i++){if($i ~ /^v?[0-9]+(\.[0-9]+)+$/){gsub(/^v/,"",$i); print $i; exit}}}')
+    localVersion=$(printf '%s
+' "$localVersionLine" | awk '{for(i=1;i<=NF;i++){if($i ~ /^v?[0-9]+(\.[0-9]+)+$/){gsub(/^v/,"",$i); print $i; exit}}}')
     [[ -n "$localVersion" ]] || localVersion="unknown"
 
     latestVersion=$(curl -s https://api.github.com/repos/XTLS/Xray-core/releases/latest | jq -r .tag_name 2>/dev/null || true)
@@ -954,10 +1030,15 @@ updateXray() {
     else
         echoContent yellow " ---> 检测到新版本可升级 / New version available"
     fi
-    read -r -p "是否升级到 ${latestVersionNormalized}? / Upgrade to ${latestVersionNormalized}? [y/N]: " confirmUpgrade
-    if [[ "${confirmUpgrade}" != "y" && "${confirmUpgrade}" != "Y" ]]; then
-        echoContent yellow " ---> 已取消升级 / Upgrade cancelled"
-        return 0
+
+    if [[ "${mode}" != "auto" ]]; then
+        read -r -p "是否升级到 ${latestVersionNormalized}? / Upgrade to ${latestVersionNormalized}? [y/N]: " confirmUpgrade
+        if [[ "${confirmUpgrade}" != "y" && "${confirmUpgrade}" != "Y" ]]; then
+            echoContent yellow " ---> 已取消升级 / Upgrade cancelled"
+            return 0
+        fi
+    else
+        echoContent yellow " ---> 自动更新模式：开始升级到 ${latestVersionNormalized} / Auto mode: upgrading to ${latestVersionNormalized}"
     fi
 
     local tmp
@@ -974,11 +1055,81 @@ updateXray() {
 
     local afterVersionLine afterVersion
     afterVersionLine=$($XRAY_BIN version 2>/dev/null | head -1 || true)
-    afterVersion=$(printf '%s\n' "$afterVersionLine" | awk '{for(i=1;i<=NF;i++){if($i ~ /^v?[0-9]+(\.[0-9]+)+$/){gsub(/^v/,"",$i); print $i; exit}}}')
+    afterVersion=$(printf '%s
+' "$afterVersionLine" | awk '{for(i=1;i<=NF;i++){if($i ~ /^v?[0-9]+(\.[0-9]+)+$/){gsub(/^v/,"",$i); print $i; exit}}}')
     [[ -n "$afterVersion" ]] || afterVersion="$afterVersionLine"
     echoContent green " ---> 更新完成 / Updated"
     echoContent white "  before: ${localVersion}"
     echoContent white "  after : ${afterVersion}"
+}
+
+# 设置 Xray 内核自动更新（cron）
+setupXrayAutoUpdate() {
+    echoContent skyBlue "
+设置 Xray 内核自动更新 / Setup Xray auto-update"
+    if ! command -v crontab >/dev/null 2>&1 && ! systemctl list-unit-files --type=service 2>/dev/null | grep -q '^crond\.service'; then
+        installTools
+    fi
+    systemctl enable --now crond >/dev/null 2>&1 || systemctl enable --now cron >/dev/null 2>&1 || true
+
+    aliasInstall
+    if [[ ! -f "${XRAY_SCRIPT_INSTALL_PATH}" ]]; then
+        die "未找到脚本安装副本：${XRAY_SCRIPT_INSTALL_PATH} / Script copy not found"
+    fi
+
+    local cronSchedule cronInput
+    cronSchedule="30 4 * * 0"
+    echoContent white "默认计划：每周一次（周日 04:30）/ Default: weekly (Sun 04:30)"
+    echoContent white "Cron 表达式默认：${cronSchedule}"
+    read -r -p "输入自定义 cron 表达式(留空使用默认): " cronInput
+    if [[ -n "${cronInput}" ]]; then
+        cronSchedule="${cronInput}"
+    fi
+
+    cat >"${XRAY_AUTO_UPDATE_CRON}" <<EOF
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+${cronSchedule} root ${XRAY_SCRIPT_INSTALL_PATH} update --auto >> ${XRAY_AUTO_UPDATE_LOG} 2>&1
+EOF
+    chmod 644 "${XRAY_AUTO_UPDATE_CRON}"
+    systemctl restart crond >/dev/null 2>&1 || systemctl restart cron >/dev/null 2>&1 || true
+
+    echoContent green " ---> 已设置 Xray 内核自动更新 / Auto-update enabled"
+    echoContent white "  cron 文件: ${XRAY_AUTO_UPDATE_CRON}"
+    echoContent white "  执行计划: ${cronSchedule}"
+    echoContent white "  执行命令: ${XRAY_SCRIPT_INSTALL_PATH} update --auto"
+    echoContent white "  日志文件: ${XRAY_AUTO_UPDATE_LOG}"
+}
+
+# 取消 Xray 内核自动更新（cron）
+removeXrayAutoUpdate() {
+    echoContent skyBlue "
+取消 Xray 内核自动更新 / Remove Xray auto-update"
+    if [[ -f "${XRAY_AUTO_UPDATE_CRON}" ]]; then
+        rm -f "${XRAY_AUTO_UPDATE_CRON}"
+        systemctl restart crond >/dev/null 2>&1 || systemctl restart cron >/dev/null 2>&1 || true
+        echoContent green " ---> 已取消 Xray 内核自动更新 / Auto-update disabled"
+    else
+        echoContent yellow " ---> 未检测到自动更新任务 / No auto-update cron found"
+    fi
+}
+
+# 更新 Xray 内核菜单
+updateXray() {
+    echoContent skyBlue "
+更新 Xray 内核 / Update Xray-core"
+    echoContent white "  [1] 立即检查并手动更新 / Check and update now (manual)"
+    echoContent white "  [2] 设置自动更新（计划任务，每周一次默认）/ Enable auto-update (cron, weekly default)"
+    echoContent white "  [3] 取消自动更新 / Disable auto-update"
+    echoContent white "  [0] 返回 / Back"
+    read -r -p "请选择 / Select: " updateChoice
+    case "${updateChoice}" in
+        1) updateXrayCore "manual" ;;
+        2) setupXrayAutoUpdate ;;
+        3) removeXrayAutoUpdate ;;
+        0) return 0 ;;
+        *) echoContent red "无效选项 / Invalid choice" ;;
+    esac
 }
 
 # 卸载 Xray（保留 Nginx，避免影响站点）
@@ -1584,7 +1735,13 @@ main() {
         show) showAccounts ;;
         add) addUser ;;
         remove) removeUser ;;
-        update) updateXray ;;
+        update)
+            if [[ "${2:-}" == "--auto" || "${2:-}" == "auto" ]]; then
+                updateXrayCore "auto"
+            else
+                updateXray
+            fi
+            ;;
         uninstall) uninstallAll ;;
         status) showStatus ;;
         hexo-git-setup) setupHexoGitDeploy ;;
@@ -1594,7 +1751,7 @@ main() {
         alias) aliasInstall ;;
         menu|"") menu ;;
         *)
-            echo "Usage: $0 [install|show|add|remove|update|uninstall|status|hexo-git-setup|hexo-git-info|ftp|bbr|alias|menu]"
+            echo "Usage: $0 [install|show|add|remove|update [--auto]|uninstall|status|hexo-git-setup|hexo-git-info|ftp|bbr|alias|menu]"
             exit 1
             ;;
     esac
