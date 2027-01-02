@@ -1242,7 +1242,7 @@ ensureHexoDeployUser() {
 }
 
 configureHexoDeploySSH() {
-    local user group home sshDir authFile pubkey input
+    local user group home sshDir authFile pubkey input keyMode
     user="$HEXO_DEPLOY_USER"
     group="$HEXO_DEPLOY_GROUP"
     home="/home/${user}"
@@ -1258,11 +1258,6 @@ configureHexoDeploySSH() {
     if [[ -n "$pubkey" && -f "$pubkey" ]]; then
         pubkey=$(cat "$pubkey")
     fi
-    if [[ -z "$pubkey" ]]; then
-        echoContent yellow "可粘贴用于 git push 的 SSH 公钥（留空则跳过，稍后手动添加）"
-        read -r -p "SSH 公钥: " input || true
-        pubkey="$input"
-    fi
 
     if [[ -n "$pubkey" ]]; then
         [[ "$pubkey" =~ ^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)[[:space:]] ]] || die "公钥格式不正确"
@@ -1273,7 +1268,124 @@ configureHexoDeploySSH() {
         chmod 600 "$authFile"
         echoContent green " ---> SSH 公钥已配置: ${authFile}"
     else
-        echoContent yellow " ---> 未配置 SSH 公钥（稍后可手动写入 ${authFile}）"
+        echoContent yellow "请选择 SSH 密钥配置方式（可选）"
+        echoContent white  "  [1] 导入指定公钥和私钥位置（需提前上传）"
+        echoContent white  "  [2] 系统生成公钥和私钥对"
+        echoContent white  "  [0] 跳过（稍后手动配置）"
+        read -r -p "请选择 [0-2，默认0]: " keyMode || true
+        keyMode="${keyMode:-0}"
+
+        case "$keyMode" in
+            1)
+                local pub_src priv_src pub_name priv_name pub_dest priv_dest pub_line
+                read -r -p "请输入公钥文件路径（必填）: " pub_src || true
+                read -r -p "请输入私钥文件路径（必填）: " priv_src || true
+                [[ -n "$pub_src" && -n "$priv_src" ]] || die "导入模式需要同时指定公钥和私钥文件路径"
+                [[ -f "$pub_src" ]] || die "公钥文件不存在: $pub_src"
+                [[ -f "$priv_src" ]] || die "私钥文件不存在: $priv_src"
+
+                pub_name="$(basename "$pub_src")"
+                priv_name="$(basename "$priv_src")"
+                pub_dest="${sshDir}/${pub_name}"
+                priv_dest="${sshDir}/${priv_name}"
+
+                if [[ "$pub_src" != "$pub_dest" && -e "$pub_dest" ]]; then
+                    die "目标公钥文件已存在，请先处理同名文件: $pub_dest"
+                fi
+                if [[ "$priv_src" != "$priv_dest" && -e "$priv_dest" ]]; then
+                    die "目标私钥文件已存在，请先处理同名文件: $priv_dest"
+                fi
+
+                if [[ "$pub_src" != "$pub_dest" ]]; then
+                    mv -f -- "$pub_src" "$pub_dest"
+                    echoContent green " ---> 已移动公钥到: ${pub_dest}"
+                else
+                    echoContent green " ---> 公钥已在目标位置: ${pub_dest}"
+                fi
+                if [[ "$priv_src" != "$priv_dest" ]]; then
+                    mv -f -- "$priv_src" "$priv_dest"
+                    echoContent green " ---> 已移动私钥到: ${priv_dest}"
+                else
+                    echoContent green " ---> 私钥已在目标位置: ${priv_dest}"
+                fi
+
+                chown "$user:$group" "$pub_dest" "$priv_dest"
+                chmod 644 "$pub_dest"
+                chmod 600 "$priv_dest"
+
+                pub_line="$(tr -d '\r' < "$pub_dest" | sed -n '1p')"
+                [[ -n "$pub_line" ]] || die "公钥文件为空: $pub_dest"
+                [[ "$pub_line" =~ ^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)[[:space:]] ]] || die "公钥格式不正确: $pub_dest"
+                if ! grep -Fqx -- "$pub_line" "$authFile"; then
+                    printf '%s\n' "$pub_line" >> "$authFile"
+                fi
+                chown "$user:$group" "$authFile"
+                chmod 600 "$authFile"
+                echoContent green " ---> 已导入 SSH 公私钥并写入 authorized_keys"
+                ;;
+            2)
+                local key_type key_file key_comment key_dir pub_generated default_key_file
+                read -r -p "请选择密钥类型(ed25519/rsa) [ed25519]: " key_type || true
+                key_type="${key_type:-ed25519}"
+                case "$key_type" in
+                    ed25519|rsa) ;;
+                    *) die "不支持的密钥类型: ${key_type}（仅支持 ed25519|rsa）" ;;
+                esac
+
+                if [[ "$key_type" == "rsa" ]]; then
+                    default_key_file="${sshDir}/id_rsa"
+                else
+                    default_key_file="${sshDir}/id_ed25519"
+                fi
+                read -r -p "请输入私钥保存路径 [${default_key_file}]: " key_file || true
+                key_file="${key_file:-$default_key_file}"
+                case "$key_file" in
+                    "${sshDir}/"*) ;;
+                    *)
+                        echoContent yellow " ---> 私钥路径不在 ${sshDir} 下，将改为 ${sshDir}/$(basename "$key_file")"
+                        key_file="${sshDir}/$(basename "$key_file")"
+                        ;;
+                esac
+
+                read -r -p "请输入 SSH 密钥注释 [${user}@$(hostname -s 2>/dev/null || echo localhost)]: " key_comment || true
+                key_comment="${key_comment:-${user}@$(hostname -s 2>/dev/null || echo localhost)}"
+
+                command -v ssh-keygen >/dev/null 2>&1 || run dnf -y install openssh-clients
+                command -v ssh-keygen >/dev/null 2>&1 || die "未找到 ssh-keygen，请先安装 openssh-clients"
+
+                key_dir="$(dirname "$key_file")"
+                install -d -o "$user" -g "$group" -m 700 "$key_dir"
+                if [[ -f "$key_file" || -f "${key_file}.pub" ]]; then
+                    die "密钥文件已存在，请更换路径: ${key_file}（或 .pub）"
+                fi
+
+                if [[ "$key_type" == "rsa" ]]; then
+                    run ssh-keygen -t rsa -b 4096 -C "$key_comment" -f "$key_file" -N ""
+                else
+                    run ssh-keygen -t ed25519 -C "$key_comment" -f "$key_file" -N ""
+                fi
+
+                chown "$user:$group" "$key_file" "${key_file}.pub"
+                chmod 600 "$key_file"
+                chmod 644 "${key_file}.pub"
+
+                pub_generated="$(tr -d '\r' < "${key_file}.pub" | sed -n '1p')"
+                [[ -n "$pub_generated" ]] || die "生成的公钥为空: ${key_file}.pub"
+                if ! grep -Fqx -- "$pub_generated" "$authFile"; then
+                    printf '%s\n' "$pub_generated" >> "$authFile"
+                fi
+                chown "$user:$group" "$authFile"
+                chmod 600 "$authFile"
+                echoContent green " ---> SSH 密钥对已生成: ${key_file}"
+                echoContent green " ---> 公钥已写入: ${authFile}"
+                ;;
+            0)
+                echoContent yellow " ---> 未配置 SSH 公钥（稍后可手动写入 ${authFile}）"
+                ;;
+            *)
+                die "无效选项: ${keyMode}（仅支持 0/1/2）"
+                ;;
+        esac
     fi
 
     echoContent yellow " ---> 注意：若 sshd 启用了 AllowUsers 白名单，请将 ${user} 加入白名单后再 reload sshd（例：AllowUsers <admin> ${user}；先 sshd -t 再 systemctl reload sshd），否则 git push 可能被拒绝"
